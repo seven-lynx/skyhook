@@ -125,6 +125,18 @@ export async function detectModels(providers = []) {
 }
 
 /**
+ * `model@q4_k_m` → `model`: the base id is what a provider lists and what a
+ * preload or an unload names. `indexOf`/`slice`, not `/@.*$/` — a `.*` replace on
+ * a caller-supplied string is a polynomial-regex alert (the same reason
+ * `src/core/remote.js:66-71` loops instead of matching).
+ */
+function baseModelId(model) {
+  const id = String(model ?? "").trim();
+  const at = id.indexOf("@");
+  return at === -1 ? id : id.slice(0, at);
+}
+
+/**
  * LM Studio's native model list, or why it could not be read.
  *
  * `unsupported` separates "there is no native API here" (a plain OpenAI-compatible
@@ -162,8 +174,12 @@ async function lmStudioModels(provider) {
 async function unloadLmStudioModels(root, headers, models, modelId = null) {
   const unloaded = [];
   const errors = [];
+  const wanted = modelId === null ? null : baseModelId(modelId);
   for (const m of models) {
-    const isTarget = modelId === null || m.key === modelId || m.selected_variant === modelId;
+    // A configured id may carry a quantisation suffix (`model@q4_k_m`) while the
+    // provider lists the base key, so the suffix is ignored on both sides.
+    const isTarget = modelId === null || m.key === modelId || m.selected_variant === modelId
+      || baseModelId(m.key) === wanted;
     if (!isTarget || !Array.isArray(m.loaded_instances)) continue;
     for (const inst of m.loaded_instances) {
       try {
@@ -287,18 +303,6 @@ export async function ensureModelLoaded(provider, modelId) {
 }
 
 /**
- * `model@q4_k_m` → `model`: the base id is what a provider lists and what a
- * preload or an unload names. `indexOf`/`slice`, not `/@.*$/` — a `.*` replace on
- * a caller-supplied string is a polynomial-regex alert (the same reason
- * `src/core/remote.js:66-71` loops instead of matching).
- */
-function baseModelId(model) {
-  const id = String(model ?? "").trim();
-  const at = id.indexOf("@");
-  return at === -1 ? id : id.slice(0, at);
-}
-
-/**
  * Resolve the id a tag pass is about to send against what the provider lists,
  * load it when the provider can (LM Studio's native REST and Ollama both do; a
  * plain OpenAI endpoint loads on demand), and refuse — naming the ids it does
@@ -380,7 +384,8 @@ export async function unloadModel(provider, modelId) {
 
   const state = await lmStudioModels(provider);
   if (state.error) return { error: state.error, unsupported: state.unsupported };
-  const match = state.models.find((m) => m.key === modelId || m.selected_variant === modelId);
+  const match = state.models.find((m) => m.key === modelId || m.selected_variant === modelId
+    || baseModelId(m.key) === baseModelId(modelId));
   if (!Array.isArray(match?.loaded_instances) || match.loaded_instances.length === 0) {
     return { alreadyUnloaded: true, model: modelId };
   }

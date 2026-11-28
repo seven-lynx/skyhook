@@ -118,6 +118,16 @@ test("a targeted eject releases only that model's instances", async () => {
   } finally { globalThis.fetch = original; }
 });
 
+test("a quantised id ejects the model the provider lists", async () => {
+  const unloads = [];
+  stub([{ key: LISTED, display_name: LISTED, loaded_instances: [{ id: "inst-a" }] }], { unloads });
+  try {
+    const result = await unloadModel(provider, `${LISTED}@q4_k_m`);
+    assert.equal(result.unloaded, true, "the suffix is not part of what is loaded");
+    assert.deepEqual(unloads, ["inst-a"]);
+  } finally { globalThis.fetch = original; }
+});
+
 test("ejecting a model that is not loaded sends nothing", async () => {
   const unloads = [];
   stub([{ key: LISTED, display_name: LISTED, loaded_instances: [] }], { unloads });
