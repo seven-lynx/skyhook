@@ -52,7 +52,9 @@ const COMMANDS = [
   ["upload",     "Upload staged URLs + local tags/attributes/quality to storage"],
   ["import-staged", "Import staged seeder JSONL into the offline DB (no Supabase round-trip)"],
   ["settings",   "View or toggle node settings (allowRemote, peers)"],
+  ["storage",    "Show the storage target and probe it (storage test: mapping vs the live table)"],
   ["init",       "Scaffold a new Skyhook setup (config, config/, seeders/, .skyhook/)"],
+  ["connect",    "Wire a database: provider, credential, table and column mapping (wizard)"],
   ["tui",        "Interactive menu (terminal control center)"],
   ["serve",      "Start the HTTP JSON API (for the GUI / remote control)"],
   ["app",        "Open the GUI in a chromeless app window (browser app mode)"],
@@ -88,9 +90,11 @@ function helpFor(cmd) {
     stats:      "stats [--source <slug>]",
     cache:      "cache                          (list staged + discovery cache)  |  cache prune [--source X] [--category Y] [--subcategory Z] [--before DATE] [--after DATE] [--url U] [--hard]  |  cache clear <source> [--discovery] [--hard]",
     sync:       "sync pull <peer-id>            (merge a peer's staged results locally)  |  sync peers (list peers)",
-    push:       "push",
+    push:       "push [--dry-run] [--source X] [--limit N]",
     settings:   "settings                       (view)  |  settings allow-remote on|off",
-    init:       "init [--provider stage|sqlite|supabase|postgres]",
+    storage:    "storage                        (view)  |  storage test [--table T]",
+    init:       "init [--provider stage|sqlite|supabase|postgres] [--yes]",
+    connect:    "connect [--provider supabase|postgres|sqlite|stage] [--url U] [--table T] [--columns a,b] [--schema PATH] [--db FILE] [--dry-run] [--force] [--yes]",
     tui: "tui",
     serve:     "serve [--port N] [--host ADDR]  (default 127.0.0.1:4173)",
     app:       "app [--port N]  (default: a free port on 127.0.0.1)",
@@ -537,8 +541,17 @@ async function cmdSync(a) {
 }
 
 // ── push ────────────────────────────────────────────────────────────────────
-async function cmdPush() {
-  const r = await pushStagedToStorage();
+async function cmdPush(a = []) {
+  const r = await pushStagedToStorage({
+    dryRun: has(a, "--dry-run"),
+    source: val(a, "--source", null),
+    limit: parseInt(val(a, "--limit", "0"), 10) || null,
+  });
+  if (r.dryRun) {
+    const detail = r.present == null ? ` ${r.note}.` : ` ${r.new} new, ${r.present} already present.`;
+    console.log(`\n👀 Dry run: ${r.total} staged row(s) —${detail} Nothing was written.\n`);
+    return;
+  }
   console.log(`\n⬆ Pushed staged → storage: ${r.pushed} inserted, ${r.skipped} skipped (of ${r.total})\n`);
 }
 
@@ -560,7 +573,7 @@ function cmdSettings(a) {
 }
 
 // ── init ────────────────────────────────────────────────────────────────────
-function cmdInit(a) {
+async function cmdInit(a) {
   const providers = ["stage", "sqlite", "supabase", "postgres"];
   const provider = val(a, "--provider", "stage");
   if (!providers.includes(provider)) {
@@ -616,6 +629,144 @@ function cmdInit(a) {
   if (provider === "supabase") console.log(`  → set SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY in .env`);
   if (provider === "postgres") console.log(`  → set POSTGRES_URL (or PG* env vars) in .env`);
   console.log("");
+
+  // A scaffold naming a provider it has no credential for is half a setup, so offer the wizard
+  // where somebody is looking at a terminal. `--yes`, a pipe and CI never reach this.
+  if (provider !== "stage" && !has(a, "--yes") && process.stdin.isTTY && process.stdout.isTTY) {
+    const { confirm } = await import("@inquirer/prompts");
+    if (await confirm({ message: "Connect the database now?", default: true })) {
+      await cmdConnect([`--provider=${provider}`]);
+    }
+  }
+}
+
+// ── connect ─────────────────────────────────────────────────────────────────
+/**
+ * `skyhook connect` — the guided path from a credential to a mapping.
+ *
+ * The wizard owns the prompts and the three write guards; this function only turns flags into
+ * options and the result into a summary a person can check. `--dry-run` prints the same summary
+ * with "would write" where "wrote" would be.
+ */
+async function cmdConnect(a) {
+  const { runConnectWizard } = await import("../src/interfaces/connect-wizard.js");
+  const opts = {
+    provider: val(a, "--provider", null),
+    url: val(a, "--url", null),
+    table: val(a, "--table", null),
+    columns: val(a, "--columns", null),
+    schemaFile: val(a, "--schema", null),
+    dbFile: val(a, "--db", null),
+    dryRun: has(a, "--dry-run"),
+    force: has(a, "--force"),
+    yes: has(a, "--yes") || !process.stdout.isTTY,
+  };
+  try {
+    const r = await runConnectWizard({ cwd: process.cwd(), opts });
+    console.log(`\n${r.dryRun ? "Dry run — nothing was written." : "✓ Connected."}`);
+    console.log(`  provider  ${r.provider}`);
+    if (r.target) console.log(`  target    ${r.target}`);
+    if (r.table) console.log(`  table     ${r.table}${r.rows != null ? ` (${r.rows.toLocaleString()} rows)` : ""}`);
+    if (r.schema) {
+      const columns = new Set(Object.values(r.schema.columns)).size;
+      console.log(`  mapping   ${Object.keys(r.schema.columns).length} canonical field(s) → ${columns} column(s)`);
+    }
+    if (r.envKeys.length) console.log(`  env       ${r.envKeys.join(", ")} → .env (gitignored)`);
+    const files = r.dryRun
+      ? [join(process.cwd(), "skyhook.config.json"), r.schemaFile, r.envKeys.length ? join(process.cwd(), ".env") : null]
+        .filter(Boolean)
+      : r.written;
+    for (const file of files) console.log(`  ${r.dryRun ? "would write" : "wrote     "} ${file}`);
+    console.log(r.dryRun ? "" : "\n  verify it: skyhook storage test\n");
+  } catch (err) {
+    console.error(`✘ ${err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+// ── storage ─────────────────────────────────────────────────────────────────
+/** The host of a URL or connection string — never the credential inside it. */
+function hostOf(value) {
+  if (!value) return null;
+  try {
+    return new URL(value).host;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `skyhook storage` — what Skyhook is pointed at — and `storage test`, which proves it.
+ *
+ * The test is read-only by construction: an inspector (never an adapter factory), a mapping
+ * verdict, and a row count. A table that is missing prints the `create table` it would need rather
+ * than creating it.
+ */
+async function cmdStorage(a) {
+  const { inspectStorage, loadSchema, validateMapping } = await import("../src/adapters/storage/index.js");
+  const sub = a.find((x) => !x.startsWith("--"));
+  const storage = getConfig().storage || {};
+  const schema = loadSchema(storage.schemaFile);
+
+  if (sub === "test") {
+    const probe = await inspectStorage(getConfig(), { table: schema?.table ?? null });
+    console.log(`\nStorage test — ${storage.provider || "stage"}`);
+    if (probe.target) console.log(`  target    ${probe.target}`);
+    if (!probe.ok) {
+      console.error(`  ✘ ${probe.reason}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (probe.note) console.log(`  note      ${probe.note}`);
+    if (!schema) {
+      // Not a failure: `sqlite` creates its table on the first write, and the adapters fall back to
+      // the canonical field names. Worth saying out loud, because a push then writes `links`.
+      console.log("  ⚠ no schema.json is configured, so a push uses the canonical field names");
+      console.log("");
+      return;
+    }
+
+    const verdict = validateMapping(schema, probe.tables);
+    console.log(`  table     ${verdict.table}${probe.count != null ? ` (${probe.count.toLocaleString()} rows)` : ""}`);
+    console.log(`  mapping   ${Object.keys(schema.columns).length} canonical field(s) → ${new Set(Object.values(schema.columns)).size} column(s)`);
+
+    if (probe.tables && !probe.tables[verdict.table]) {
+      const { createTableSql } = await import("../src/interfaces/connect-wizard.js");
+      console.error(`  ✘ ${verdict.reason}`);
+      console.log(`\n  It would need:\n\n${createTableSql(schema)}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    if (!verdict.verified) {
+      console.log(`  ⚠ ${verdict.reason}`);
+    } else if (verdict.ok) {
+      console.log("  ✓ every mapped column exists in the table");
+    } else {
+      const { describeVerdict } = await import("../src/interfaces/connect-wizard.js");
+      console.error(`  ✘ ${describeVerdict(verdict)}`);
+      process.exitCode = 1;
+    }
+    if (verdict.unmapped?.length) console.log(`  · not mapped (dropped): ${verdict.unmapped.join(", ")}`);
+    console.log("");
+    return;
+  }
+
+  const target = storage.provider === "supabase" ? hostOf(storage.url) ?? "(no SUPABASE_URL)"
+    : storage.provider === "postgres" ? hostOf(storage.connectionString) ?? "PG* environment"
+      : storage.dbFile ?? "JSONL staging";
+  console.log(`\n🗄  Storage`);
+  console.log(`  provider    ${storage.provider || "stage"}`);
+  console.log(`  target      ${target}`);
+  console.log(`  schema      ${storage.schemaFile ?? "(none)"}`);
+  if (schema) {
+    console.log(`  table       ${schema.table}`);
+    console.log(`  columns     ${Object.values(schema.columns ?? {}).join(", ")}`);
+  }
+  if (storage.provider === "supabase" || storage.provider === "postgres") {
+    const set = Boolean(storage.serviceRoleKey || storage.connectionString);
+    console.log(`  credential  ${set ? "set" : "not set"}`);
+  }
+  console.log(`\n  Probe it: skyhook storage test\n`);
 }
 
 // ── tui ─────────────────────────────────────────────────────────────────────
@@ -796,7 +947,9 @@ async function main() {
     case "upload": await cmdUpload(args); break;
   case "import-staged": await cmdImportStaged(args); break;
     case "settings": cmdSettings(args); break;
-    case "init": cmdInit(args); break;
+    case "storage": await cmdStorage(args); break;
+    case "init": await cmdInit(args); break;
+    case "connect": await cmdConnect(args); break;
     case "tui": await cmdTui(); break;
     case "serve": await cmdServe(args); break;
     case "app": await cmdApp(args); break;

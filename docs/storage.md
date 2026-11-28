@@ -15,6 +15,45 @@ in `skyhook.config.json` → `storage.provider`.
 | `supabase` | `url` + `serviceRoleKey` | hosted Postgres via Supabase |
 | `postgres` | `connectionString` (or `POSTGRES_URL` / `DATABASE_URL` / `PG*` env) | direct Postgres connection |
 
+## Connect a database (wizard)
+
+`skyhook connect` writes `storage` and `schema.json` from what the target actually has, instead of
+leaving both to a hand edit:
+
+```bash
+node bin/skyhook.js connect             # Supabase is the preselected provider
+node bin/skyhook.js connect --dry-run   # print the plan and write nothing
+```
+
+It asks for the provider, the target and the credential (input hidden), probes the project, lists
+the tables that credential can read, then suggests `canonical field → your column` for the table you
+pick. `--table`, `--columns`, `--schema`, `--db` and `--yes` make it non-interactive; credentials
+then come from the environment (`SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`, `POSTGRES_URL`).
+
+Three rules it enforces, so a wizard cannot create the problem it is meant to remove:
+
+- **A credential is written to `.env` only.** `skyhook.config.json` gets `provider`, `schemaFile`
+  and (for SQLite) `dbFile`. A config file can be tracked in the repository that owns the database,
+  and a key inside it is one `git add` from being published. The wizard refuses to write `.env` in a
+  repository whose `.gitignore` does not list it (`--force` to override, deliberately).
+- **It never rewrites the template.** Run inside the Skyhook source checkout, `config/schema.json`
+  is the file every `init` copies, so the wizard asks for `--schema <path>` there instead.
+- **It never runs DDL.** A table the credential cannot see is an error naming the visible ones; a
+  missing table in `storage test` prints the `create table` it would need.
+
+## Verifying a connection
+
+```bash
+node bin/skyhook.js storage        # provider, target host, table, mapped columns
+node bin/skyhook.js storage test   # probe + a verdict per mapped column + row count
+```
+
+`storage test` is read-only. It asks the provider what it can see, checks every mapped column and
+every `extra` key against the real table, and exits non-zero when a push would be rejected — which is
+the failure a hand-edited mapping produces after the rows are already staged. The Supabase probe is
+the Data API's OpenAPI document at `/rest/v1/`, so it also works before `@supabase/supabase-js` is
+installed.
+
 ## schema.json — field mapping
 
 Each adapter maps Skyhook's **canonical fields** onto your table/columns:
@@ -54,15 +93,15 @@ trailing comma in a hand-edited file names itself.
 {
   "storage": {
     "provider": "supabase",
-    "url": "https://YOUR_PROJECT.supabase.co",
-    "serviceRoleKey": "sb_secret_…",
     "schemaFile": "config/schema.json"
   }
 }
 ```
 
-Credentials may also come from `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in
-`.env` (they override config). Uses the service-role key (bypasses RLS).
+The credential itself belongs in `.env`, not here: a config file is often tracked by the project it
+belongs to. Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` there — `skyhook connect` writes both
+lines for you. When both are set, the value in `skyhook.config.json` wins; `.env` is the fallback.
+Uses the service-role key (bypasses RLS).
 
 ## SQLite
 
