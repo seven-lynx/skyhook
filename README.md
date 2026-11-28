@@ -62,7 +62,7 @@ node bin/skyhook.js init --provider sqlite
 
 > **Not on npm.** Skyhook is distributed as a GitHub dependency — the `skyhook`
 > name on npm belongs to an unrelated project. Install via clone, or add
-> `github:seven-lynx/skyhook#v0.5.0` as a dependency. **On npm 12** add
+> `github:seven-lynx/skyhook#v0.5.1` as a dependency. **On npm 12** add
 > `--allow-git=all` to that install and then run
 > `npm install-scripts approve better-sqlite3`, because npm 12 blocks git fetches
 > and unapproved native builds by default; npm 11 and earlier need neither.
@@ -192,6 +192,18 @@ test/                   # smoke tests (node --test)
 ```
 
 ## Status
+
+**v0.5.1** — a database is wired from the CLI instead of by hand: `skyhook connect`
+walks provider, credential, probe, table and mapping, reads the project without
+writing to it (PostgREST's OpenAPI document for Supabase, a read-only
+`information_schema`/`PRAGMA` handle for Postgres and SQLite) and suggests the
+mapping from the columns that actually exist. `skyhook storage` says what Skyhook
+is pointed at, `storage test` returns a read-only verdict on that mapping with the
+row count, and `push --dry-run` reports how many staged URLs are new before it
+writes. A credential belongs in `.env`, never `skyhook.config.json`. The desktop
+app's menu bar is grouped into *File*, *Run*, *Settings* and *Help* instead of one
+flat row of seven commands — *Open Settings…* is `Ctrl+,`, and *Help* carries
+*Documentation*, *Report an issue* and a native *About* dialog.
 
 **v0.5.0** — the desktop app ships: a Tauri/WebView2 window around the same server,
 a bundled Node 24 sidecar it supervises, and in-place updates — the app checks

@@ -1013,8 +1013,12 @@ test("guard: the version rule refuses a manifest the bump left behind", () => {
   // disagree.
   assert.equal(versions({ tauriConf: { ...base.tauriConf, version: "0.4.2" } }).agree, false);
 
-  // 3. The npm manifest moves alone, which is the one a release bump always edits.
-  assert.equal(versions({ packageJson: { ...base.packageJson, version: "0.5.1" } }).agree, false);
+  // 3. The npm manifest moves alone, which is the one a release bump always edits. The
+  //    value is derived, never spelled out: `0.5.1` was this case's literal until the bump
+  //    to `0.5.1` made it agree with the tree and the case stopped proving anything.
+  const shifted = base.packageJson.version.replace(/(\d+)$/, (n) => String(Number(n) + 1));
+  assert.notEqual(shifted, base.packageJson.version, "the last digit is a number to move");
+  assert.equal(versions({ packageJson: { ...base.packageJson, version: shifted } }).agree, false);
 
   // 4. No `[package]` version at all reads as empty, and an empty manifest is not agreement.
   const noVersion = base.cargoToml.replace(/^version = "[^"]+"\r?$/m, "");
