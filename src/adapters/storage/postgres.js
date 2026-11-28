@@ -6,7 +6,7 @@
  * (or POSTGRES_URL / DATABASE_URL) — otherwise node-postgres reads the standard
  * PG* environment variables (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD).
  */
-import { registerStorage, loadSchema, mapRow, CANONICAL_FIELDS } from "./index.js";
+import { registerStorage, registerInspector, loadSchema, mapRow, CANONICAL_FIELDS } from "./index.js";
 
 registerStorage("postgres", async (config) => {
   let Pool;
@@ -77,4 +77,69 @@ registerStorage("postgres", async (config) => {
       await pool.end();
     },
   };
+});
+
+/**
+ * The host a connection string points at, without the password — a probe prints the target, never
+ * the credential inside it. Returns null for `PG*`-environment configurations, which have no string.
+ */
+function hostOf(connectionString) {
+  if (!connectionString) return null;
+  try {
+    return new URL(connectionString).host;
+  } catch {
+    return "(unparseable connection string)";
+  }
+}
+
+/**
+ * Postgres's inspector — `information_schema`, over its own pool.
+ *
+ * It deliberately does not call the adapter factory above: that factory runs `CREATE TABLE IF NOT
+ * EXISTS`, and a read-only probe must not create a table in a user's database.
+ */
+registerInspector("postgres", async (config, { table } = {}) => {
+  let Pool;
+  try {
+    const mod = await import("pg");
+    Pool = mod.Pool ?? mod.default?.Pool;
+  } catch {
+    return { ok: false, reason: "Postgres storage requires 'pg'. Install it: npm i pg" };
+  }
+  if (!Pool) return { ok: false, reason: "could not load the 'pg' Pool" };
+
+  const connectionString =
+    config.storage?.connectionString || process.env.POSTGRES_URL || process.env.DATABASE_URL || null;
+  const pool = connectionString
+    ? new Pool({ connectionString, connectionTimeoutMillis: 5000, max: 1 })
+    : new Pool({ connectionTimeoutMillis: 5000, max: 1 });
+
+  try {
+    const res = await pool.query(
+      "select table_name, column_name from information_schema.columns " +
+        "where table_schema = current_schema() order by table_name, ordinal_position",
+    );
+    const tables = {};
+    for (const row of res.rows) (tables[row.table_name] ??= []).push(row.column_name);
+
+    const chosen = table && tables[table] ? table : null;
+    let count = null;
+    if (chosen) {
+      const quoted = `"${chosen.replace(/"/g, '""')}"`;
+      const counted = await pool.query(`select count(*)::int as n from ${quoted}`);
+      count = counted.rows[0]?.n ?? null;
+    }
+
+    return {
+      ok: true,
+      target: hostOf(connectionString) ?? "PG* environment",
+      tables,
+      tablesList: Object.keys(tables).sort(),
+      table: chosen,
+      columns: chosen ? tables[chosen] : null,
+      count,
+    };
+  } finally {
+    await pool.end().catch(() => {}); // a probe that throws must still release its pool
+  }
 });

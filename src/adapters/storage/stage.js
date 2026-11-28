@@ -7,7 +7,7 @@
  */
 import { appendFileSync, readFileSync, existsSync, mkdirSync } from "fs";
 import { join } from "path";
-import { registerStorage } from "./index.js";
+import { registerStorage, registerInspector } from "./index.js";
 
 const safe = (s) => String(s).replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
 
@@ -54,3 +54,16 @@ registerStorage("stage", async (config) => {
     },
   };
 });
+
+/**
+ * Staging has no tables to report.
+ *
+ * It registers anyway, so `inspectStorage()` answers with a sentence instead of a provider that
+ * "cannot report its tables" — the quiet default deserves a real answer.
+ */
+registerInspector("stage", async (config) => ({
+  ok: true,
+  target: config.stagedDir || join(config.dataDir || ".skyhook", "staged"),
+  tables: null,
+  note: "the stage provider writes JSONL files; there is no database to inspect",
+}));
