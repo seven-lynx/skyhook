@@ -8,11 +8,17 @@
  *      editable prompt + controlled vocabulary, returning category/subcategory/
  *      tags.
  *
- * Providers are OpenAI-compatible endpoints, plus Ollama's native chat API and
- * LM Studio's native REST API (for full model management: list all downloaded
- * models, load/unload a model before tagging).
+ * Providers are OpenAI-compatible endpoints, plus Ollama's native API (started
+ * on demand and preloaded by `ollama.js`) and LM Studio's native REST API (for
+ * full model management: list all downloaded models, load/unload a model
+ * before tagging).
  */
 import { readFileSync, existsSync } from "fs";
+import { getConfig } from "../../config.js";
+import {
+  ensureOllamaRunning, isOllamaProvider, loadOllamaModel, ollamaLoadedModels,
+  ollamaStatus, sameOllamaModel, unloadAllOllamaModels, unloadOllamaModel,
+} from "./ollama.js";
 
 const DETECT_TIMEOUT_MS = 10000;
 
@@ -32,7 +38,8 @@ async function fetchTimeout(url, opts = {}, timeoutMs = DETECT_TIMEOUT_MS) {
 
 /**
  * Probe a single provider and return { models, error }.
- * - ollama: GET /api/tags → { models: [{ name }] }
+ * - ollama: GET /api/tags → { models: [{ name }] }, with `/api/ps` supplying
+ *   which of them is actually loaded into memory right now.
  * - lmstudio (or any non-ollama with a localhost baseUrl): use native REST API
  *   GET /api/v1/models → { models: [{ key, display_name, loaded_instances }] }
  *   This lists ALL downloaded models, not just the loaded one.
@@ -44,9 +51,14 @@ async function probeProvider(p) {
     if (!res || !res.ok) return { models: [], error: `Ollama unreachable at ${p.baseUrl}` };
     try {
       const data = await res.json();
+      // `/api/tags` is what is downloaded; `/api/ps` is what is in memory. A
+      // failed `/api/ps` leaves the flag false — it does not fail the probe.
+      const loaded = (await ollamaLoadedModels(p.baseUrl)) ?? [];
       const models = (data.models || []).map((m) => ({
         id: m.name, label: m.name, provider: p.id, baseUrl: p.baseUrl,
-        apiKey: p.apiKey ?? null, isLoaded: false, instanceId: null,
+        apiKey: p.apiKey ?? null,
+        isLoaded: loaded.some((n) => sameOllamaModel(n, m.name)),
+        instanceId: null,
       }));
       return { models, error: null };
     } catch (e) {
@@ -113,20 +125,133 @@ export async function detectModels(providers = []) {
 }
 
 /**
- * Ensure a specific model is loaded in LM Studio (or any provider with native
- * REST API). For LM Studio:
+ * `model@q4_k_m` → `model`: the base id is what a provider lists and what a
+ * preload or an unload names. `indexOf`/`slice`, not `/@.*$/` — a `.*` replace on
+ * a caller-supplied string is a polynomial-regex alert (the same reason
+ * `src/core/remote.js:66-71` loops instead of matching).
+ */
+function baseModelId(model) {
+  const id = String(model ?? "").trim();
+  const at = id.indexOf("@");
+  return at === -1 ? id : id.slice(0, at);
+}
+
+/**
+ * LM Studio's native model list, or why it could not be read.
+ *
+ * `unsupported` separates "there is no native API here" (a plain OpenAI-compatible
+ * endpoint, which loads and releases on its own) from "the server is not answering".
+ */
+async function lmStudioModels(provider) {
+  const root = provider.baseUrl.replace(/\/v1\/?$/, "");
+  const headers = {};
+  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+  const res = await fetchTimeout(`${root}/api/v1/models`, { headers });
+  if (!res) return { root, error: `Could not reach "${provider.id}" at ${root}` };
+  if (!res.ok) {
+    return {
+      root,
+      unsupported: true,
+      error: `"${provider.id}" has no model-unload API — it releases models on its own`,
+    };
+  }
+  let data;
+  try { data = await res.json(); } catch (e) {
+    return { root, error: `LM Studio response parse error: ${e.message}` };
+  }
+  return { root, headers, models: data.models || [] };
+}
+
+/**
+ * Unload LM Studio instances through `POST /api/v1/models/unload`.
+ *
+ * `modelId` limits it to one model's instances; omitted, every loaded instance
+ * goes (the eject path). The load path treats this as best effort — it never
+ * checks the result — while eject reports what refused and why.
+ *
+ * @returns {{ unloaded: string[], error?: string }} the instance ids that went away
+ */
+async function unloadLmStudioModels(root, headers, models, modelId = null) {
+  const unloaded = [];
+  const errors = [];
+  const wanted = modelId === null ? null : baseModelId(modelId);
+  for (const m of models) {
+    // A configured id may carry a quantisation suffix (`model@q4_k_m`) while the
+    // provider lists the base key, so the suffix is ignored on both sides.
+    const isTarget = modelId === null || m.key === modelId || m.selected_variant === modelId
+      || baseModelId(m.key) === wanted;
+    if (!isTarget || !Array.isArray(m.loaded_instances)) continue;
+    for (const inst of m.loaded_instances) {
+      try {
+        const res = await fetch(`${root}/api/v1/models/unload`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ instance_id: inst.id }),
+        });
+        if (res && res.ok) unloaded.push(inst.id);
+        else if (modelId !== null) errors.push(`LM Studio refused to unload ${inst.id}${res ? ` (HTTP ${res.status})` : ""}`);
+      } catch { /* best effort: the load path has always ignored this */ }
+    }
+  }
+  return { unloaded, error: errors.length ? errors.join("; ") : null };
+}
+
+/**
+ * Where the active provider stands: whether it answers, its version, and which
+ * models are loaded right now. This is what the GUI's status indicator reads.
+ *
+ * Never starts or loads anything — a status poll must not spawn a server.
+ * `probed` lets a caller that already ran `detectModels` avoid a second probe.
+ *
+ * @returns {{ provider, baseUrl, reachable, version, loaded: string[], error }}
+ */
+export async function taggingStatus(provider, probed = null) {
+  if (!provider?.baseUrl) {
+    return {
+      provider: provider?.id ?? null, baseUrl: null, reachable: false,
+      version: null, loaded: [], error: "no tagging provider configured",
+    };
+  }
+  if (isOllamaProvider(provider)) return ollamaStatus(provider);
+
+  const { models, errors } = probed ?? await detectModels([provider]);
+  return {
+    provider: provider.id ?? null,
+    baseUrl: provider.baseUrl ?? null,
+    // Answering is not the same as having models: an empty list is a provider
+    // that is up with nothing downloaded, which the GUI words differently.
+    reachable: !(errors && errors.length),
+    version: null,
+    loaded: models.filter((m) => m.isLoaded).map((m) => m.id),
+    error: (errors && errors[0]) || null,
+  };
+}
+
+/**
+ * Ensure a specific model is loaded and ready to tag.
+ *
+ * Ollama: start a local `ollama serve` when it is down (`ensureOllamaRunning`),
+ * then preload the model with `keep_alive` and no prompt. A model that is not
+ * pulled is refused with the `ollama pull` command.
+ *
+ * LM Studio (any provider with the native REST API):
  *   1. Check current state via GET /api/v1/models
  *   2. If the requested model is already loaded → no-op
  *   3. If a different model is loaded → unload it first
  *   4. Load the requested model via POST /api/v1/models/load
  *
- * For Ollama/OAI providers this is a no-op (model management happens externally).
+ * A plain OpenAI-compatible endpoint loads on demand, so this is a no-op there.
  *
  * @returns {{ alreadyLoaded, loaded, loadTimeSeconds?, error? }}
  */
 export async function ensureModelLoaded(provider, modelId) {
   if (!provider?.baseUrl || !modelId) {
     return { error: "provider and modelId are required" };
+  }
+  if (isOllamaProvider(provider)) {
+    const server = await ensureOllamaRunning(provider);
+    if (server.error) return { error: server.error };
+    return loadOllamaModel(provider, modelId);
   }
   const root = provider.baseUrl.replace(/\/v1\/?$/, "");
   const authHeaders = { "Content-Type": "application/json" };
@@ -154,21 +279,9 @@ export async function ensureModelLoaded(provider, modelId) {
     return { alreadyLoaded: true, instanceId: match.loaded_instances[0].id };
   }
 
-  // Unload any currently loaded model(s).
-  for (const m of models) {
-    if (Array.isArray(m.loaded_instances)) {
-      for (const inst of m.loaded_instances) {
-        const unloadUrl = `${root}/api/v1/models/unload`;
-        try {
-          await fetch(unloadUrl, {
-            method: "POST",
-            headers: authHeaders,
-            body: JSON.stringify({ instance_id: inst.id }),
-          });
-        } catch { /* best effort */ }
-      }
-    }
-  }
+  // Unload any currently loaded model(s) — the same helper the eject path uses,
+  // so a load and an eject can never disagree about what an instance id is.
+  await unloadLmStudioModels(root, authHeaders, models);
 
   // Load the requested model.
   const loadUrl = `${root}/api/v1/models/load`;
@@ -191,12 +304,16 @@ export async function ensureModelLoaded(provider, modelId) {
 
 /**
  * Resolve the id a tag pass is about to send against what the provider lists,
- * load it when the provider can (LM Studio's native REST does; Ollama and a
- * plain OpenAI endpoint load on demand), and refuse — naming the ids it does
+ * load it when the provider can (LM Studio's native REST and Ollama both do; a
+ * plain OpenAI endpoint loads on demand), and refuse — naming the ids it does
  * list — when the model is simply not there.
  *
+ * A local Ollama that is not running is started first: `resolveTaggingModel` is
+ * what every user-started tag path goes through, so this is where "start it if
+ * it isn't running" belongs. A remote base URL is never started.
+ *
  * A configured id may carry a quantisation suffix (`model@q4_k_m`): the base id
- * is what `/v1/models` lists, the suffix is what the inference server wants.
+ * is what the provider lists, the suffix is what the inference server wants.
  *
  * @returns {{ ok: true, model: string, loaded?: boolean, warning?: string }
  *         | { ok: false, error: string, listed: string[] }}
@@ -204,14 +321,24 @@ export async function ensureModelLoaded(provider, modelId) {
 export async function resolveTaggingModel(provider, modelId) {
   const wanted = String(modelId ?? "").trim();
   if (!wanted) return { ok: false, error: "no tagging model is configured (tagging.model)", listed: [] };
-  const base = wanted.replace(/@.*$/, "");
+  const base = baseModelId(wanted);
+
+  let startError = null;
+  if (isOllamaProvider(provider)) {
+    const server = await ensureOllamaRunning(provider);
+    if (!server.reachable) startError = server.error;
+  }
 
   const { models, errors } = await detectModels([provider]);
   const listed = models.map((m) => m.id);
   // Nothing to resolve against: an unreachable endpoint is the first
   // completion's failure to report, not a refusal here.
   if (listed.length === 0) {
-    return { ok: true, model: wanted, warning: (errors && errors[0]) || `provider "${provider?.id}" lists no models` };
+    return {
+      ok: true,
+      model: wanted,
+      warning: startError || (errors && errors[0]) || `provider "${provider?.id}" lists no models`,
+    };
   }
 
   const hit = models.find((m) => m.id === base)
@@ -233,6 +360,104 @@ export async function resolveTaggingModel(provider, modelId) {
     return { ok: true, model: wanted, warning: `could not preload "${hit.id}": ${load.error}` };
   }
   return { ok: true, model: wanted, loaded: true, loadTimeSeconds: load?.loadTimeSeconds };
+}
+
+/**
+ * Release one model from memory — the counterpart to `ensureModelLoaded`.
+ *
+ * Ollama: `keep_alive: 0` with no prompt (`unloadOllamaModel`). LM Studio: every
+ * loaded instance of that model through the native REST API. A plain
+ * OpenAI-compatible endpoint releases on its own, so it answers `unsupported`.
+ *
+ * A model that is not loaded is `alreadyUnloaded`, not an error: an eject is
+ * something a person clicks, and "it was not there" is the outcome they wanted.
+ *
+ * @returns {{ alreadyUnloaded?, unloaded?, model?, instances?, unsupported?, error? }}
+ */
+export async function unloadModel(provider, modelId) {
+  if (!provider?.baseUrl) return { error: "provider is required" };
+  if (isOllamaProvider(provider)) {
+    const want = baseModelId(modelId);
+    if (!want) return { error: "no model to unload" };
+    return unloadOllamaModel(provider, want);
+  }
+
+  const state = await lmStudioModels(provider);
+  if (state.error) return { error: state.error, unsupported: state.unsupported };
+  const match = state.models.find((m) => m.key === modelId || m.selected_variant === modelId
+    || baseModelId(m.key) === baseModelId(modelId));
+  if (!Array.isArray(match?.loaded_instances) || match.loaded_instances.length === 0) {
+    return { alreadyUnloaded: true, model: modelId };
+  }
+  const { unloaded, error } = await unloadLmStudioModels(state.root, state.headers, state.models, modelId);
+  if (error) return { error, unloaded };
+  return { unloaded: unloaded.length > 0, model: modelId, instances: unloaded };
+}
+
+/**
+ * Eject: release a specific model, or everything the provider has loaded when no
+ * model is named. This is what `POST /api/tagging/models/unload` and the GUI's
+ * **Eject** button call.
+ *
+ * @returns {{ ok: boolean, provider, model, unloaded: string[],
+ *             alreadyUnloaded?: boolean, unsupported?: boolean, error?: string }}
+ */
+export async function ejectModels(provider, modelId = null) {
+  const wanted = String(modelId ?? "").trim() || null;
+  if (!provider?.baseUrl) {
+    return { ok: false, provider: null, model: wanted, unloaded: [], error: "no tagging provider is configured" };
+  }
+
+  if (isOllamaProvider(provider)) {
+    const result = wanted
+      ? await unloadOllamaModel(provider, baseModelId(wanted))
+      : await unloadAllOllamaModels(provider);
+    if (result.error) {
+      return { ok: false, provider: provider.id, model: wanted, unloaded: [], error: result.error };
+    }
+    // A single unload answers a boolean, the sweep answers the names it released.
+    const names = Array.isArray(result.unloaded)
+      ? result.unloaded
+      : (result.unloaded && wanted ? [wanted] : []);
+    return {
+      ok: true, provider: provider.id, model: wanted,
+      unloaded: names, alreadyUnloaded: !!result.alreadyUnloaded,
+    };
+  }
+
+  const state = await lmStudioModels(provider);
+  if (state.error) {
+    return {
+      ok: false, provider: provider.id, model: wanted, unloaded: [],
+      error: state.error, unsupported: !!state.unsupported,
+    };
+  }
+  const { unloaded, error } = await unloadLmStudioModels(state.root, state.headers, state.models, wanted);
+  if (error) return { ok: false, provider: provider.id, model: wanted, unloaded, error };
+  return {
+    ok: true, provider: provider.id, model: wanted,
+    unloaded, alreadyUnloaded: unloaded.length === 0,
+  };
+}
+
+/**
+ * The `tagging.ollama.ejectAfterTask` switch: release the model a pass just used
+ * so a `keepAlive: -1` preload does not pin it until the next reboot.
+ *
+ * Ollama only, read at call time. The key sits under `tagging.ollama` because
+ * that is the provider Skyhook asks to hold a model; an LM Studio user unloads
+ * from LM Studio or owns the model deliberately.
+ *
+ * @returns {Promise<null | { ejected: true, unloaded: string[], alreadyUnloaded?: boolean }
+ *          | { error: string }>} null when the switch is off or the provider is not Ollama
+ */
+export async function maybeEjectAfterTask(provider, model = null) {
+  if (!isOllamaProvider(provider)) return null;
+  const cfg = getConfig().tagging?.ollama ?? {};
+  if (cfg.ejectAfterTask !== true) return null;
+  const result = await ejectModels(provider, model);
+  if (!result.ok) return { error: result.error };
+  return { ejected: true, unloaded: result.unloaded, alreadyUnloaded: !!result.alreadyUnloaded };
 }
 
 export function loadText(file) {

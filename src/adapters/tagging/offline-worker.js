@@ -588,7 +588,7 @@ export async function runOfflineTagWorker(opts = {}) {
       runProcessed += urls.length;
       updateProgress.run(tier, cp.last_url_id ?? null, totalProcessed, totalFailed, totalSkipped, ratePerHour);
       if (/Model unloaded/i.test(err.message) || consecutiveFailures >= 5) {
-        console.error(`\n[pause] model may have unloaded. Check LM Studio.`);
+        console.error(`\n[pause] the model may have unloaded. Check that ${provider?.id || "the LLM provider"} is still running.`);
         shuttingDown = true;
       }
     }

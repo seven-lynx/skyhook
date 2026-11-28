@@ -31,7 +31,7 @@ import { mergeRemoteRows, pushStagedToStorage } from "../core/sync.js";
 import { statsFromStaged } from "../core/analytics.js";
 import { listCache, pruneStaged, clearDiscovery, clearStaged } from "../core/data.js";
 import { countMissingSync, getTasks } from "../adapters/tagging/tasks.js";
-import { detectModels, ensureModelLoaded } from "../adapters/tagging/index.js";
+import { detectModels, ejectModels, ensureModelLoaded, taggingStatus } from "../adapters/tagging/index.js";
 
 // The preflight has to name every header `:151-158` accepts, not just the one a JSON body
 // needs: the GUI attaches `Authorization` whenever it has a token and `apiBase()` may point it
@@ -454,15 +454,21 @@ export function startServer(port = 4173, { host = "127.0.0.1" } = {}) {
         return send(res, 200, { tasks });
       }
 
-      // ── tagging models (probe the active provider) ────────────────────
+      // ── tagging models + provider status (probe the active provider) ──
       if (method === "GET" && path === "/api/tagging/models") {
         const c = getConfig();
         const provider = getActiveTaggingProvider();
-        const { models, errors } = await detectModels(provider ? [provider] : (c.tagging?.providers || []));
-        return send(res, 200, { models, errors, configured: c.tagging?.model ?? null, provider: provider?.id ?? null });
+        const probed = await detectModels(provider ? [provider] : (c.tagging?.providers || []));
+        // `status` is the GUI's indicator: reachable, version, and what is loaded
+        // right now. It never starts or loads anything (docs/tagging.md).
+        const status = await taggingStatus(provider, probed);
+        return send(res, 200, {
+          models: probed.models, errors: probed.errors,
+          configured: c.tagging?.model ?? null, provider: provider?.id ?? null, status,
+        });
       }
 
-      // ── load a model into memory (LM Studio) before tagging ──────────
+      // ── start the provider and load a model into memory before tagging ──
       if (method === "POST" && path === "/api/tagging/models/load") {
         const body = await readBody(req);
         const modelId = (body.model || "").trim();
@@ -474,6 +480,22 @@ export function startServer(port = 4173, { host = "127.0.0.1" } = {}) {
         if (!provider) return send(res, 400, { error: "No active tagging provider configured" });
         const result = await ensureModelLoaded(provider, modelId);
         if (result.error) return send(res, 502, result);
+        return send(res, 200, result);
+      }
+
+      // ── eject: release a model, or everything loaded, from memory ────────
+      // The manual counterpart to a `keep_alive: -1` preload. No model in the
+      // body releases whatever the provider holds, which is what the GUI's
+      // Eject button sends when nothing in particular is picked.
+      if (method === "POST" && path === "/api/tagging/models/unload") {
+        const body = await readBody(req);
+        const c = getConfig();
+        const provider = (body.provider?.trim())
+          ? (c.tagging?.providers || []).find((p) => p.id === body.provider.trim())
+          : getActiveTaggingProvider();
+        if (!provider) return send(res, 400, { error: "No active tagging provider configured" });
+        const result = await ejectModels(provider, (body.model || "").trim() || null);
+        if (!result.ok) return send(res, 502, result);
         return send(res, 200, result);
       }
 

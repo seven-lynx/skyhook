@@ -13,7 +13,8 @@ import { fileURLToPath } from "url";
 import { getConfig } from "../config.js";
 import { readStaged, writeStagedSource, groupBySource } from "../core/staged.js";
 import { pushStagedToStorage } from "../core/sync.js";
-import { detectModels, tag, loadText } from "../adapters/tagging/index.js";
+import { detectModels, resolveTaggingModel, tag, loadText, maybeEjectAfterTask } from "../adapters/tagging/index.js";
+import { ensureOllamaRunning, isOllamaProvider } from "../adapters/tagging/ollama.js";
 import { getCategories } from "../adapters/categories/index.js";
 import { listRunning, runJob } from "../engine/seeder-engine.js";
 import { getActiveTaggingProvider } from "../core/settings.js";
@@ -56,7 +57,7 @@ function defaultStatus() {
       { key: "tag", label: "LLM tag", status: running.includes("tag") ? "running" : "idle" },
       { key: "push", label: "Push to storage", status: running.includes("push") ? "running" : "idle" },
     ],
-    note: "Tagging uses the configured tagging.providers endpoint (no local model loading).",
+    note: "Tagging uses the active tagging.providers endpoint; a local Ollama is started and its model preloaded when a pass begins.",
   };
 }
 
@@ -131,9 +132,20 @@ async function runTag() {
   const cfg = getConfig().tagging || {};
   const provider = getActiveTaggingProvider() ?? (cfg.providers || [])[0];
   if (!provider) throw new Error("No tagging.providers configured.");
+
+  // A provider Skyhook can start is started before it is asked what it has: with
+  // no `tagging.model` this pass falls back to the first model listed.
+  if (!cfg.model && isOllamaProvider(provider)) await ensureOllamaRunning(provider);
+
   const { models } = await detectModels([provider]);
   const model = cfg.model ?? models[0]?.id;
   if (!model) throw new Error("No tagging model configured or detected.");
+
+  // Resolving before the first row is what preloads the model — the same path
+  // `skyhook tag` takes (`bin/skyhook.js:843`), so the GUI card behaves like the CLI.
+  const resolved = await resolveTaggingModel(provider, model);
+  if (!resolved.ok) throw new Error(resolved.error);
+  if (resolved.warning) console.warn(`[pipeline] tag: ${resolved.warning}`);
 
   const prompt = loadText(cfg.promptFile) || "";
   const cats = getCategories();
@@ -149,6 +161,11 @@ async function runTag() {
   for (const [src, rs] of groupBySource(tagged)) {
     writeStagedSource(src, rs.map((r) => ({ ...r, ...resolveIds(r) })));
   }
+  // `tagging.ollama.ejectAfterTask` releases the model this card just used, so a
+  // `keepAlive: -1` preload does not pin it. A failed eject is a warning: the
+  // tagged rows are already written and the next pass will reload if it must.
+  const ejected = await maybeEjectAfterTask(provider, model);
+  if (ejected?.error) console.warn(`[pipeline] tag: model not ejected: ${ejected.error}`);
   return { tagged: tagged.length };
 }
 

@@ -84,8 +84,9 @@ JSON" }` — neither hangs the request, and the listener keeps serving.
 | POST | `/api/pipeline/:kind` | Run a pipeline job (`tag`, `push`, or any `pipeline.jobs` key) |
 | GET | `/api/tagging/tasks` | The task list: `{ tasks: [{ key, label, gap?, reprocess?, minTags? }] }` |
 | GET | `/api/tagging/missing` | Counts of URLs missing category/subcategory/tags/content-type/quality/attributes |
-| GET | `/api/tagging/models` | `{ models, errors, configured, provider }` — probe the active platform for downloaded models |
-| POST | `/api/tagging/models/load` | `{ model, provider? }` — unload any loaded model, then load the target (LM Studio) |
+| GET | `/api/tagging/models` | `{ models, errors, configured, provider, status }` — probe the active platform for downloaded models, plus `status` (`{ provider, baseUrl, reachable, version, loaded, error }`) describing what is loaded right now. Read-only: it never starts a provider |
+| POST | `/api/tagging/models/load` | `{ model, provider? }` — start a local Ollama when it is down, then load the target: Ollama preloads it with `keep_alive` and no prompt; LM Studio unloads any loaded model and loads the target |
+| POST | `/api/tagging/models/unload` | `{ model?, provider? }` — eject: release that model (Ollama `keep_alive: 0`, LM Studio's native unload) or, with no model, everything the provider reports loaded. Answers `{ ok, provider, model, unloaded, alreadyUnloaded }`; a 502 carries the refusal |
 | POST | `/api/tagging/run` | `{ task, model?, provider?, minTags? }` — launch a targeted LLM gap-filling pass (loads model first if needed) |
 
 ### Settings

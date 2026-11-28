@@ -47,8 +47,29 @@ const DEFAULTS = {
   },
   tagging: {
     enabled: false,
-    providers: [],
+    // The order is the default: the first provider is the active platform until
+    // `.skyhook/settings.json` says otherwise, and Ollama is the one Skyhook can
+    // start and preload for you. A user's list replaces this one wholesale
+    // (`deepMerge`), so a config naming only LM Studio keeps only LM Studio.
+    providers: [
+      { id: "ollama", baseUrl: "http://127.0.0.1:11434" },
+      { id: "lmstudio", baseUrl: "http://127.0.0.1:1234/v1" },
+    ],
     model: null,
+    // Ollama's lifecycle: `autoStart` brings a local `ollama serve` up when a
+    // user starts an LLM task, `keepAlive` (-1 = until unloaded) is what the
+    // preload asks the server to keep the model loaded for. `exePath` is only
+    // needed when the executable is neither on PATH nor in a known location.
+    // `ejectAfterTask` releases the model when a pass finishes, so a preload
+    // that asked for -1 does not pin it; off by default, and the GUI's Eject
+    // button (or `skyhook tag --eject`) is the manual equivalent.
+    ollama: {
+      autoStart: true,
+      exePath: null,
+      startTimeoutMs: 20000,
+      keepAlive: -1,
+      ejectAfterTask: false,
+    },
     promptFile: "config/tagging-prompt.txt",
     vocabFile: "config/tags.json",
     temperature: 0,

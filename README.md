@@ -127,7 +127,7 @@ Env fallbacks: `FLARESOLVERR_ENABLED=1`, `FLARESOLVERR_EXE`, `FLARESOLVERR_URL`,
 | `backup` | Copy the local SQLite DBs + state into `.skyhook/backups/<stamp>/` (`--keep`, `--dry-run`, `--include-staged`) |
 | `sync pull <peer>` | Merge a peer's staged results (Pi ⇄ PC, URL dedup) |
 | `push` | Push staged results into storage (`--dry-run`, `--source`, `--limit`) |
-| `tag` | Offline LLM tag worker (resumable; `--mode retag-add\|retag-replace`, `--retry-failed`, `--requeue-untagged`, `--reask-no-tags`) |
+| `tag` | Offline LLM tag worker (resumable; `--mode retag-add\|retag-replace`, `--retry-failed`, `--requeue-untagged`, `--reask-no-tags`, `--eject`) |
 | `pull` / `upload` | Pull URLs into the offline DB / upload tags & attributes back |
 | `settings` | View or toggle node settings (`allow-remote`) |
 | `storage` | Show the configured storage target (`storage test` probes it read-only) |

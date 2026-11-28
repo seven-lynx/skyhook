@@ -9,13 +9,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveTaggingModel } from "../src/adapters/tagging/index.js";
+import { ejectModels, resolveTaggingModel, unloadModel } from "../src/adapters/tagging/index.js";
 
 const provider = { id: "lmstudio", baseUrl: "http://127.0.0.1:1234/v1", apiKey: null };
 const LISTED = "qwen2.5-7b-instruct";
 
-/** A native-LM-Studio stub: one listed model, loaded on request. */
-function stub(models, { loads = [] } = {}) {
+/** A native-LM-Studio stub: the listed models, loaded and released on request. */
+function stub(models, { loads = [], unloads = [] } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url);
@@ -23,6 +23,10 @@ function stub(models, { loads = [] } = {}) {
     if (target.includes("/api/v1/models/load")) {
       loads.push(String(init.body));
       return new Response(JSON.stringify({ instance_id: "inst-1", load_time_seconds: 2.5 }), { status: 200 });
+    }
+    if (target.includes("/api/v1/models/unload")) {
+      unloads.push(JSON.parse(String(init.body)).instance_id);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     if (target.includes("/api/v1/models")) {
       return new Response(JSON.stringify({ models }), { status: 200 });
@@ -84,5 +88,52 @@ test("an unreachable provider warns instead of refusing", async () => {
     const result = await resolveTaggingModel(provider, LISTED);
     assert.equal(result.ok, true, "unreachable is the first completion's failure to report");
     assert.match(result.warning, /unreachable/i);
+  } finally { globalThis.fetch = original; }
+});
+
+test("an eject releases every loaded instance", async () => {
+  const unloads = [];
+  stub([
+    { key: LISTED, display_name: LISTED, loaded_instances: [{ id: "inst-a" }] },
+    { key: "other-model", display_name: "other-model", loaded_instances: [{ id: "inst-b" }] },
+  ], { unloads });
+  try {
+    const result = await ejectModels(provider);
+    assert.equal(result.ok, true);
+    assert.deepEqual([...unloads].sort(), ["inst-a", "inst-b"]);
+    assert.equal(result.unloaded.length, 2);
+  } finally { globalThis.fetch = original; }
+});
+
+test("a targeted eject releases only that model's instances", async () => {
+  const unloads = [];
+  stub([
+    { key: LISTED, display_name: LISTED, loaded_instances: [{ id: "inst-a" }] },
+    { key: "other-model", display_name: "other-model", loaded_instances: [{ id: "inst-b" }] },
+  ], { unloads });
+  try {
+    const result = await unloadModel(provider, LISTED);
+    assert.equal(result.unloaded, true);
+    assert.deepEqual(unloads, ["inst-a"], "the other model keeps its instance");
+  } finally { globalThis.fetch = original; }
+});
+
+test("a quantised id ejects the model the provider lists", async () => {
+  const unloads = [];
+  stub([{ key: LISTED, display_name: LISTED, loaded_instances: [{ id: "inst-a" }] }], { unloads });
+  try {
+    const result = await unloadModel(provider, `${LISTED}@q4_k_m`);
+    assert.equal(result.unloaded, true, "the suffix is not part of what is loaded");
+    assert.deepEqual(unloads, ["inst-a"]);
+  } finally { globalThis.fetch = original; }
+});
+
+test("ejecting a model that is not loaded sends nothing", async () => {
+  const unloads = [];
+  stub([{ key: LISTED, display_name: LISTED, loaded_instances: [] }], { unloads });
+  try {
+    const result = await unloadModel(provider, LISTED);
+    assert.equal(result.alreadyUnloaded, true);
+    assert.deepEqual(unloads, []);
   } finally { globalThis.fetch = original; }
 });

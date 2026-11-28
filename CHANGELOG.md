@@ -12,6 +12,24 @@ once the desktop track ships — a signed installer.
 
 ### Added
 
+- Ollama is started on demand. `tagging.ollama` (`autoStart`, `exePath`,
+  `startTimeoutMs`, `keepAlive`) makes a user-started LLM task bring a local
+  `ollama serve` up when it finds it down — `skyhook tag`, the GUI **Load model**
+  button, the **Start tagging** card and `POST /api/tagging/run` all end in the same
+  ensure — then preload the configured model with `keep_alive` and no prompt. A model
+  that is not pulled is refused with the `ollama pull` command; nothing is downloaded
+  behind a request. Only a loopback base URL is ever started, so a Pi pointed at the
+  PC's Ollama still spawns nothing.
+- A status indicator: `GET /api/tagging/models` returns `status` (`{ provider,
+  baseUrl, reachable, version, loaded, error }`) and the Pipeline tab shows it as a
+  chip beside the model list. It is read-only — a page load or a poll never starts a
+  provider.
+- **Eject** — `POST /api/tagging/models/unload { model?, provider? }` releases a model
+  (Ollama `keep_alive: 0`; LM Studio's native unload) or, with no model, everything the
+  provider reports loaded. The Pipeline tab's **Eject** button sits beside **Load model**
+  and is disabled while nothing is loaded; `skyhook tag --eject` releases at the end of a
+  pass, and `tagging.ollama.ejectAfterTask: true` does it for every pass. Nothing loads a
+  model before you ask: the preload only ever follows a user-started task.
 - `skyhook backup` — copies the seeder-state DB, the offline tagging DB, the known-URLs index and
   the JSON state into `<dataDir>/backups/<stamp>/`, each SQLite file through SQLite's own online
   backup API so a run is safe while the tagger writes. `--keep N` prunes the oldest copies,
@@ -20,6 +38,13 @@ once the desktop track ships — a signed installer.
 
 ### Changed
 
+- The default LLM provider is Ollama. `tagging.providers` ships as
+  `[ollama, lmstudio]`, so an install with no `skyhook.config.json` tags through
+  Ollama and the Settings picker lists both. A user's own `providers` array still
+  replaces the default wholesale. LM Studio's native-API model management is
+  unchanged.
+- The pipeline's **Start tagging** card resolves and preloads its model like
+  `skyhook tag` does, instead of assuming the model was already in memory.
 - `skyhook connect` is idempotent. An existing `schema.json` is the starting point instead of
   something to overwrite — `conflictKey`, every mapped column (a custom `title → headline`
   survives) and the `extra` block are preserved, a field with no mapping is filled from the real
