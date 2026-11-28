@@ -42,7 +42,7 @@ const state = {
   seeders: [], running: [], batch: null, pipe: null, cache: null,
   sortKey: "source", sortDir: 1, selected: new Set(),
   apiBase: localStorage.getItem("skyhook.apiBase") || "",
-  live: null, _liveWired: false, logSources: [], followLog: true, userTab: null,
+  live: null, logSources: [], followLog: true, userTab: null,
   historySource: null, wasRunning: false, categories: [],
   infoSource: null, taggingGaps: null, tagTasks: [],
   // W5: the status bar's "synced" is this console's last successful poll, and the dock's
@@ -1251,32 +1251,12 @@ function stopLive() {
 }
 
 function wireLiveToggle() {
+  // Mirror only: the `#live` input is rewritten by every `#settingsBody` repaint, so binding here
+  // would leave one copy per render behind (#40) and orphan the box the person actually clicks
+  // (#60). Firing is `bind()`'s delegated `change`; restoring is `init()`'s.
   const liveInput = $("#live");
   if (!liveInput) return;
   liveInput.checked = !!state.live;
-  // Restore from localStorage if not already running.
-  if (!state.live && localStorage.getItem("skyhook.live") === "1") {
-    state.live = true;
-    liveInput.checked = true;
-    schedulePoll();
-  }
-  if (state._liveWired) return;
-  state._liveWired = true;
-  liveInput.addEventListener("change", () => {
-    if (liveInput.checked) startLive();
-    else stopLive();
-  });
-  // A hidden tab does no polling; showing it again refreshes once and resumes.
-  document.addEventListener("visibilitychange", () => {
-    if (!state.live) return;
-    if (document.hidden) {
-      clearTimeout(state.pollTimer);
-      state.pollTimer = null;
-      return;
-    }
-    refreshAll().catch(() => {});
-    schedulePoll();
-  });
 }
 
 let logPageState = {
@@ -2241,6 +2221,29 @@ function bind() {
     if (btn) toggleRemote(btn.dataset.remoteOn === "1");
   });
 
+  // The Auto-refresh switch is a checkbox the same repaint replaces, so it is delegated for the
+  // same reason — and here a per-render listener is not merely duplicated but *orphaned*: the
+  // second render writes a new input no listener was ever attached to, and the switch goes dead
+  // while still looking on (#60). Delegation on the static host follows the node it is given.
+  if (settingsEl) settingsEl.addEventListener("change", (e) => {
+    if (e.target && e.target.id === "live") {
+      if (e.target.checked) startLive(); else stopLive();
+    }
+  });
+
+  // A hidden tab does no polling; showing it again refreshes once and resumes. Bound here rather
+  // than with the switch so it exists whether or not Settings has been visited.
+  document.addEventListener("visibilitychange", () => {
+    if (!state.live) return;
+    if (document.hidden) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+      return;
+    }
+    refreshAll().catch(() => {});
+    schedulePoll();
+  });
+
   $$("#seederTable th[data-sort]").forEach((th) =>
     th.addEventListener("click", () => {
       const k = th.dataset.sort;
@@ -2735,10 +2738,13 @@ async function init() {
   applyDesktopChrome();
   $("#apiLabel").textContent = "api: " + apiBase();
   bind();
+  // "Follow the fleet" is restored here, not in a Settings render: a returning visit has to resume
+  // with no repaint of `#settingsBody` at all, and a direct `/#/settings` load renders twice — the
+  // second render's input had no listener under the old per-render binding (#60).
+  if (localStorage.getItem("skyhook.live") === "1") state.live = true;
   await loadCategories();
+  // The first refresh is what tells the scheduler whether a run is active.
   await refreshAll();
-  // "Follow the fleet" is restored from localStorage by wireLiveToggle; the
-  // refresh above is what tells the scheduler whether a run is active.
   if (state.live) schedulePoll();
   handleRouteChange();
 }

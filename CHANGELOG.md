@@ -30,6 +30,13 @@ once the desktop track ships — a signed installer.
   its row count, and a missing `@supabase/supabase-js` is named before the first push rather than
   after it.
 
+### Fixed
+
+- The console's *Auto-refresh* switch survives a repaint of the Settings pane:
+  opening, leaving and returning no longer leaves the box ticking over a
+  scheduler that never heard it, and loading `/#/settings` directly now arms it.
+  The persisted choice is restored on load rather than on a Settings visit.
+
 ## [0.5.1]
 
 ### Added
