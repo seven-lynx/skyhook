@@ -16,12 +16,36 @@ export function mergedRows({ key = "url" } = {}) {
   return mergeRows([readStaged()], key);
 }
 
-/** Push the merged staged set into the configured storage. */
-export async function pushStagedToStorage({ key = "url" } = {}) {
+/**
+ * Push the merged staged set into the configured storage.
+ *
+ * `dryRun` answers "what would change" through the adapter's own `findExisting()` and writes
+ * nothing; `source` and `limit` narrow the set so one seeder, or one batch, can be pushed
+ * deliberately. A provider without `findExisting` says so rather than reporting a made-up count.
+ */
+export async function pushStagedToStorage({ key = "url", dryRun = false, source = null, limit = null } = {}) {
   const storage = await createStorage(getConfig());
   try {
-    const rows = mergedRows({ key });
-    if (!rows.length) return { pushed: 0, skipped: 0, total: 0 };
+    let rows = mergedRows({ key });
+    if (source) rows = rows.filter((r) => r.source === source);
+    if (Number.isFinite(limit) && limit > 0) rows = rows.slice(0, limit);
+    if (!rows.length) return { pushed: 0, skipped: 0, total: 0, dryRun };
+
+    if (dryRun) {
+      if (typeof storage.findExisting !== "function") {
+        return {
+          dryRun: true,
+          total: rows.length,
+          present: null,
+          new: null,
+          note: `the "${storage.provider}" adapter cannot report what is already stored`,
+        };
+      }
+      const existing = await storage.findExisting(rows.map((r) => r.url));
+      const present = rows.filter((r) => existing.has(r.url)).length;
+      return { dryRun: true, total: rows.length, present, new: rows.length - present };
+    }
+
     const result = await storage.upsert(rows);
     return { pushed: result.inserted ?? 0, skipped: result.skipped ?? 0, total: rows.length };
   } finally {
