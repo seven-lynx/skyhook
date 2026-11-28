@@ -23,7 +23,10 @@ node bin/skyhook.js init --provider sqlite
 # provider: stage | sqlite | supabase | postgres
 ```
 
-It refuses to overwrite an existing `skyhook.config.json`.
+It refuses to overwrite an existing `skyhook.config.json`. With a database provider
+(`supabase`, `postgres`, `sqlite`) it offers `skyhook connect` on a terminal so the credential and
+the column mapping are written in the same pass; `--yes` keeps `init` non-interactive, which is what
+a script wants.
 
 ## Opening the desktop window
 

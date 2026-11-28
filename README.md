@@ -125,11 +125,13 @@ Env fallbacks: `FLARESOLVERR_ENABLED=1`, `FLARESOLVERR_EXE`, `FLARESOLVERR_URL`,
 | `stats` | Totals + percentages by seeder / category / subcategory / language |
 | `cache` | Inspect / prune staged results and the discovery cache |
 | `sync pull <peer>` | Merge a peer's staged results (Pi ⇄ PC, URL dedup) |
-| `push` | Push staged results into storage |
+| `push` | Push staged results into storage (`--dry-run`, `--source`, `--limit`) |
 | `tag` | Offline LLM tag worker (resumable; `--mode retag-add\|retag-replace`, `--retry-failed`, `--requeue-untagged`, `--reask-no-tags`) |
 | `pull` / `upload` | Pull URLs into the offline DB / upload tags & attributes back |
 | `settings` | View or toggle node settings (`allow-remote`) |
+| `storage` | Show the configured storage target (`storage test` probes it read-only) |
 | `init` | Scaffold `skyhook.config.json`, `config/`, `seeders/`, `.skyhook/` |
+| `connect` | Wire a database: provider, credential, table and column mapping (wizard) |
 | `tui` | Interactive terminal menu |
 | `serve` | HTTP JSON API + web GUI (`--port` 4173, `--host` 127.0.0.1) |
 | `app` | Open the GUI in a chromeless app-mode window (`--port` 0 = free port, Edge/Chrome `--app=`) |
@@ -145,7 +147,9 @@ Run `node bin/skyhook.js help <command>` for a command's flags.
 | `supabase` | `url` + `serviceRoleKey` | hosted Postgres |
 | `postgres` | `connectionString` (or `POSTGRES_URL`) | direct Postgres |
 
-See [storage](docs/storage.md) for the `schema.json` column mapping.
+`node bin/skyhook.js connect` writes the provider and the `schema.json` mapping for you, then
+`storage test` proves the mapping against the live table. See
+[storage](docs/storage.md) for both, and for the `schema.json` column mapping.
 
 ## Documentation
 

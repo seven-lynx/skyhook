@@ -38,6 +38,14 @@ browser download.
 
 ## 3. Connect your database
 
+```bash
+node bin/skyhook.js connect   # wizard: provider → credential → table → column mapping
+```
+
+`connect` probes the project, lists the tables your credential can read, and writes `storage` plus a
+`schema.json` that the live table actually accepts (the credential goes to `.env`). `storage test`
+prints the verdict again at any time, without writing. What follows is the same thing by hand.
+
 Create a `skyhook.config.json` at the repo root to pick a storage provider (the
 file is gitignored, so a fresh clone starts without one). See
 [docs/storage.md](storage.md) for the full mapping. Example (Supabase):

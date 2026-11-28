@@ -10,8 +10,25 @@ once the desktop track ships — a signed installer.
 
 ## [Unreleased]
 
+### Added
+
+- `skyhook connect` — a wizard that wires a database instead of leaving it to a hand-edited
+  `schema.json`: it probes the project (PostgREST's OpenAPI document for Supabase, a read-only
+  `information_schema`/`PRAGMA` handle for Postgres and SQLite), lists the tables the credential
+  can reach, and suggests the canonical-field → column mapping from the columns that actually
+  exist. `--table`, `--columns`, `--schema` and `--yes` make it non-interactive.
+- `skyhook storage` and `storage test` — what Skyhook is pointed at, and a read-only verdict on the
+  mapping: every mapped column and `extra` key checked against the live table, with the row count.
+  A missing table prints the `create table` it needs rather than creating it.
+- `push --dry-run` reports how many staged URLs are new and how many the target already holds,
+  through the adapter's own existence check, and writes nothing. `--source` and `--limit` narrow
+  what a real push sends.
+
 ### Changed
 
+- Credentials belong in `.env`, never `skyhook.config.json`: the wizard writes the key there and
+  refuses a project whose `.gitignore` does not cover it, because a consumer's config may be
+  tracked. `docs/storage.md` said `.env` "overrides config"; config wins, and the doc now says so.
 - The desktop app's menu bar is grouped into *File*, *Run*, *Settings* and *Help* instead of one
   flat list of seven commands: the update toggles and *Open Settings…* (`Ctrl+,`) moved into
   *Settings*, and *Help* gained *Documentation*, *Report an issue* and a native *About* dialog.
