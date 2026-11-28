@@ -10,6 +10,8 @@ once the desktop track ships — a signed installer.
 
 ## [Unreleased]
 
+## [0.5.1]
+
 ### Added
 
 - `skyhook connect` — a wizard that wires a database instead of leaving it to a hand-edited
