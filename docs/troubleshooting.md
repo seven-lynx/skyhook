@@ -26,30 +26,54 @@ terminal, the GUI or a scheduled task holds it before deleting anything.
 **Symptom** — `[fail] Batch 1 failed (1 consecutive): …` and no rows are written.
 
 **Cause** — the provider is unreachable, or `tagging.model` names a model the endpoint
-does not serve. `skyhook tag` does **not** load a model: LM Studio must already have one
-loaded, or be configured to load just-in-time. The similar-looking 400 whose body
-mentions `system` is handled automatically (the prompt is merged into a user message and
-retried).
+does not serve. A model the provider *has* is loaded before the first batch
+(`resolveTaggingModel`), and a local Ollama is started if it is down; a model that is
+not **downloaded** is refused before the first row, with the `ollama pull` command in
+the message. The similar-looking 400 whose body mentions `system` is handled
+automatically (the prompt is merged into a user message and retried).
 
 **Commands**
 
 ```bash
-curl http://localhost:1234/api/v1/models   # what the endpoint actually serves
-skyhook serve                              # GUI → Pipeline → Detect models → Load model
+curl http://127.0.0.1:11434/api/tags    # what the provider actually serves
+curl http://127.0.0.1:11434/api/ps      # what is in memory right now
+skyhook serve                           # GUI → Pipeline → the LLM chip and Load model
 ```
 
-The id in `/v1/models` and the `@quantisation` suffix LM Studio accepts are not always
+The id in `/api/tags` and the `@quantisation` suffix LM Studio accepts are not always
 the same string; use an id the listing shows.
+
+## Ollama is not found, or will not start
+
+**Symptom** — `Ollama is not installed or not on PATH — set tagging.ollama.exePath…`,
+or `Ollama did not answer at … within 20s of starting …`.
+
+**Cause** — Skyhook starts `ollama serve` on demand, from `tagging.ollama.exePath`, a
+known install location (`%LOCALAPPDATA%\Programs\Ollama` on Windows,
+`/Applications/Ollama.app` on macOS, `/usr/local/bin` on Linux) or PATH. A missing
+binary and a server that dies on its own look the same from here: check the
+executable, then run the server by hand to see its own error.
+
+**Commands**
+
+```bash
+ollama --version                        # is it installed, and on PATH?
+ollama serve                            # start it yourself; watch what it prints
+```
+
+`tagging.ollama.autoStart: false` makes Skyhook report "unreachable" instead of
+starting anything — use it when a supervisor owns the server.
 
 ## The worker pauses by itself
 
-**Symptom** — `[pause] model may have unloaded. Check LM Studio.`
+**Symptom** — `[pause] the model may have unloaded. Check that ollama is still running.`
 
 **Cause** — `Model unloaded` in the error text, or five consecutive batch failures. The
 worker stops on purpose rather than marking the whole corpus failed.
 
-**Command** — reload the model and re-run the same command. It resumes from the marker
-table, so nothing is re-tagged.
+**Command** — load the model again (`skyhook tag` preloads it, starting a local Ollama
+if needed) and re-run the same command. It resumes from the marker table, so nothing
+is re-tagged.
 
 ## Nothing is left in the queue, but URLs clearly have no tags
 

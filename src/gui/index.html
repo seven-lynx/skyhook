@@ -278,6 +278,10 @@
           <select id="tagTask" style="flex: 1; min-width: 200px;"></select>
           <label for="tagModel" class="muted" style="font-size: var(--text-sm);">Model</label>
           <select id="tagModel" style="flex: 1; min-width: 180px;"></select>
+          <span id="llmStatus" class="metric-chip" style="display: none;" role="status" aria-live="polite">
+            <span class="metric-k">LLM</span>
+            <span class="metric-v" id="llmStatusValue">—</span>
+          </span>
           <button id="loadModelBtn" class="btn" type="button" aria-label="Load selected model into memory">
             <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
             <span>Load model</span>

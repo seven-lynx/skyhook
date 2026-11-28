@@ -976,13 +976,43 @@ async function renderTaggingTasks() {
     else if (configured && [...mSel.options].some((o) => o.value === configured)) mSel.value = configured;
   }
 
+  // Status indicator: which model the active provider has loaded right now.
+  // `status` is a read-only probe — nothing is started from a page load; only
+  // the Load/Run buttons start Ollama and preload (docs/tagging.md).
+  const statusEl = $("#llmStatus");
+  const statusValue = $("#llmStatusValue");
+  const st = (modelsRes && modelsRes.status) || null;
+  if (statusEl && statusValue) {
+    if (!st) {
+      statusEl.style.display = "none";
+    } else {
+      const loadedNow = Array.isArray(st.loaded) ? st.loaded : [];
+      const name = st.provider || (modelsRes && modelsRes.provider) || "LLM";
+      const label = st.version ? name + " " + st.version : name;
+      const offline = st.reachable === false;
+      statusEl.style.display = "";
+      statusEl.classList.toggle("llm-ready", !offline);
+      statusEl.classList.toggle("llm-down", offline);
+      statusValue.textContent = offline
+        ? label + " · offline"
+        : label + " · " + (loadedNow.length ? loadedNow.join(", ") : "no model loaded");
+      statusEl.title = offline
+        ? (st.error || "The active provider is not answering")
+        : "Loaded now" + (st.baseUrl ? " · " + st.baseUrl : "");
+    }
+  }
+
   // Hint: tell the user why models might be missing.
   const hint = $("#tagModelHint");
   if (hint) {
     if (!models.length) {
       const err = (modelsRes && modelsRes.errors && modelsRes.errors[0]) || "";
+      // Ollama is started by Load/Run, so "not running" is not a dead end there.
+      const startable = st && st.provider === "ollama";
       hint.style.display = "";
-      hint.textContent = "⚠ No models detected — is your platform running?" + (err ? " (" + err + ")" : "");
+      hint.textContent = "⚠ No models detected — " +
+        (startable ? "a local Ollama is started when you load or run a task" : "is your platform running?") +
+        (err ? " (" + err + ")" : "");
     } else {
       hint.style.display = "none";
       hint.textContent = "";

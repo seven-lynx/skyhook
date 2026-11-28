@@ -999,6 +999,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
 .metric-chip.worker-running { border-color: var(--ok-border); background: var(--ok-bg); }
 .metric-chip.worker-running .metric-v { color: var(--ok); }
 .metric-chip.worker-stopped { border-color: var(--border); }
+/* LLM provider status: what the active provider has loaded right now. */
+.metric-chip.llm-ready { border-color: var(--ok-border); background: var(--ok-bg); }
+.metric-chip.llm-ready .metric-v { color: var(--ok); }
+.metric-chip.llm-down { border-color: var(--warn-border); background: var(--warn-bg); }
+.metric-chip.llm-down .metric-v { color: var(--warn); }
 
 /* State tags: square, mono, lowercase — a value in a grid, not a notification. */
 .badge {

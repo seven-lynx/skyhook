@@ -13,16 +13,24 @@ your active LLM platform from the list of providers configured in
 `skyhook.config.json`. Skyhook uses the active platform for model detection, model
 loading, and tagging. The selection persists in `.skyhook/settings.json` across restarts.
 
+**The shipped default is Ollama.** `tagging.providers` names it first
+(`src/config.js`), and the first provider is the active platform until the settings
+file says otherwise — so an install with no `skyhook.config.json` at all tags
+through Ollama. LM Studio is still supported: name it in your own list and it keeps
+its full native-API model management.
+
 ## Providers & model detection
 
 Configure a list of providers; Skyhook probes the active platform and shows every
-available model. For LM Studio, the **native REST API** (`GET /api/v1/models`)
-returns all **downloaded** models (not just the one loaded into memory), including
-each model's loaded state and instance id.
+available model. For Ollama, `GET /api/tags` lists what is **downloaded** and
+`GET /api/ps` says which of those is **in memory**, so the list marks the loaded one.
+For LM Studio, the **native REST API** (`GET /api/v1/models`) returns all
+**downloaded** models (not just the one loaded into memory), including each model's
+loaded state and instance id.
 
 | Provider | How it's detected |
 |---|---|
-| Ollama | `GET http://localhost:11434/api/tags` |
+| Ollama (default) | `GET http://127.0.0.1:11434/api/tags`, with `/api/ps` supplying the loaded state |
 | LM Studio | Native REST: `GET http://localhost:1234/api/v1/models` (all downloaded models, with `loaded_instances`) |
 | llama.cpp / vLLM | OpenAI-compatible `/v1/models` on a configurable base URL |
 | OpenAI / Anthropic / Groq / OpenRouter / Mistral | OpenAI-compatible, only if the API key is set |
@@ -32,22 +40,65 @@ returned alongside the models list and surfaced in the GUI as a hint.
 
 ## Config
 
+The shipped defaults (`src/config.js` `DEFAULTS`), which an install without a
+`skyhook.config.json` gets:
+
 ```yaml
 tagging:
   enabled: true
   providers:
-    - { id: ollama,   baseUrl: "http://localhost:11434" }
-    - { id: lmstudio, baseUrl: "http://localhost:1234/v1" }
+    - { id: ollama,   baseUrl: "http://127.0.0.1:11434" }
+    - { id: lmstudio, baseUrl: "http://127.0.0.1:1234/v1" }
     - { id: openai,   baseUrl: "https://api.openai.com/v1", apiKey: "sk-..." }
   model: "llama3.1:8b"                 # chosen after detectModels()
+  ollama:
+    autoStart: true                    # start a local `ollama serve` on demand
+    exePath: null                      # only when it is not on PATH / a known location
+    startTimeoutMs: 20000              # how long a start may take before the task fails
+    keepAlive: -1                      # -1 = keep the preloaded model until unloaded
   promptFile: "config/tagging-prompt.txt"
   vocabFile:  "config/tags.json"
 ```
 
+A `providers` list in your config **replaces** the default list rather than adding
+to it, so naming only LM Studio is how you keep only LM Studio.
+
+## Ollama: started on demand, preloaded, and reported
+
+A local Ollama is started when a **user-started** LLM task finds it down. The four
+entry points are `skyhook tag`, the GUI **Load model** button, the pipeline's
+**Start tagging** card, and `POST /api/tagging/run` — they all end in
+`ensureModelLoaded` or `resolveTaggingModel` (`src/adapters/tagging/index.js`),
+which call `ensureOllamaRunning` (`src/adapters/tagging/ollama.js`).
+
+1. `GET /api/version` is the readiness probe; if it answers, nothing is started.
+2. Otherwise Skyhook spawns `ollama serve` — from `tagging.ollama.exePath`, a known
+   install location, or PATH via `where.exe` / `which` — detached, with its output
+   discarded, and **leaves it running** for the next task.
+3. Once `/api/version` answers (within `startTimeoutMs`), the configured
+   `tagging.model` is preloaded with `POST /api/generate { model, keep_alive,
+   stream: false }` and **no prompt**: that loads the model without generating.
+   `keep_alive: -1` keeps it loaded until something unloads it.
+
+Two limits are deliberate:
+
+- **A model that is not pulled is refused**, naming the command: `model "x" is not
+  available in Ollama — pull it first: ollama pull x`. Skyhook never starts a
+  multi-gigabyte download behind a request somebody is waiting on.
+- **Only a loopback base URL is ever started.** A Pi pointed at the PC's Ollama
+  (`docs/multi-node.md`) probes it over HTTP and never spawns a local server.
+  `tagging.ollama.autoStart: false` turns auto-start off for a loopback one too.
+
+**Status.** `GET /api/tagging/models` returns a `status` object —
+`{ provider, baseUrl, reachable, version, loaded, error }` — and the Pipeline tab
+renders it as a chip next to the model list (`Ollama 0.12.1 · llama3.1:8b`,
+`Ollama · no model loaded`, or `Ollama · offline`). It is a read-only probe: a page
+load, a poll or a GET never starts a server.
+
 ## Model load/unload (LM Studio)
 
-When a user selects a specific model and clicks **Load model** (or runs a tagging
-task), Skyhook automatically manages the model lifecycle:
+LM Studio keeps its native-API lifecycle, unchanged: when a user selects a model and
+clicks **Load model** (or runs a tagging task), Skyhook manages that model:
 
 1. Queries the list of downloaded models to check current state.
 2. If the requested model is **already loaded** → no action.
@@ -64,7 +115,10 @@ is refused with the ids it does have, before any GPU time is spent. An
 unreachable provider is not a refusal: the first completion reports it.
 
 The API is `POST /api/tagging/models/load { model, provider? }` and returns
-`{ alreadyLoaded, loaded, instanceId, loadTimeSeconds }`.
+`{ alreadyLoaded, loaded, loadTimeSeconds }` (`instanceId` too for LM Studio). For
+Ollama it answers `{ alreadyLoaded }` or `{ loaded, loadTimeSeconds, loadedModels }`,
+and a 502 carries the refusal — including the `ollama pull` command when the model
+is not downloaded.
 
 ## Prompt
 
@@ -130,15 +184,20 @@ or an array, and whether the writer was the canonical pass or a task.
 
 Open `skyhook serve` → **Pipeline → Tagging**: choose a platform in
 **Settings**, then use **Detect models** to list all downloaded models → pick one →
-load it → edit the **prompt** → edit the **tag list** → run a task.
+load it → edit the **prompt** → edit the **tag list** → run a task. The chip beside
+the model list says what the active provider has loaded right now.
 
 ## Programmatic
 
 ```js
-import { detectModels, tag, ensureModelLoaded, loadText } from "skyhook";
+import { detectModels, tag, ensureModelLoaded, ollamaStatus, loadText } from "skyhook";
 
 const { models, errors } = await detectModels(cfg.tagging.providers);
+
+// Starts a local Ollama when it is down, then preloads the model (Ollama) or
+// loads it natively (LM Studio). A missing model answers { error }.
 const loaded = await ensureModelLoaded(provider, chosenModel);
+console.log(await ollamaStatus(provider)); // { reachable, version, loaded: [...] }
 
 const tagged = await tag(rows, {
   provider: models[0],

@@ -8,11 +8,16 @@
  *      editable prompt + controlled vocabulary, returning category/subcategory/
  *      tags.
  *
- * Providers are OpenAI-compatible endpoints, plus Ollama's native chat API and
- * LM Studio's native REST API (for full model management: list all downloaded
- * models, load/unload a model before tagging).
+ * Providers are OpenAI-compatible endpoints, plus Ollama's native API (started
+ * on demand and preloaded by `ollama.js`) and LM Studio's native REST API (for
+ * full model management: list all downloaded models, load/unload a model
+ * before tagging).
  */
 import { readFileSync, existsSync } from "fs";
+import {
+  ensureOllamaRunning, isOllamaProvider, loadOllamaModel, ollamaLoadedModels,
+  ollamaStatus, sameOllamaModel,
+} from "./ollama.js";
 
 const DETECT_TIMEOUT_MS = 10000;
 
@@ -32,7 +37,8 @@ async function fetchTimeout(url, opts = {}, timeoutMs = DETECT_TIMEOUT_MS) {
 
 /**
  * Probe a single provider and return { models, error }.
- * - ollama: GET /api/tags → { models: [{ name }] }
+ * - ollama: GET /api/tags → { models: [{ name }] }, with `/api/ps` supplying
+ *   which of them is actually loaded into memory right now.
  * - lmstudio (or any non-ollama with a localhost baseUrl): use native REST API
  *   GET /api/v1/models → { models: [{ key, display_name, loaded_instances }] }
  *   This lists ALL downloaded models, not just the loaded one.
@@ -44,9 +50,14 @@ async function probeProvider(p) {
     if (!res || !res.ok) return { models: [], error: `Ollama unreachable at ${p.baseUrl}` };
     try {
       const data = await res.json();
+      // `/api/tags` is what is downloaded; `/api/ps` is what is in memory. A
+      // failed `/api/ps` leaves the flag false — it does not fail the probe.
+      const loaded = (await ollamaLoadedModels(p.baseUrl)) ?? [];
       const models = (data.models || []).map((m) => ({
         id: m.name, label: m.name, provider: p.id, baseUrl: p.baseUrl,
-        apiKey: p.apiKey ?? null, isLoaded: false, instanceId: null,
+        apiKey: p.apiKey ?? null,
+        isLoaded: loaded.some((n) => sameOllamaModel(n, m.name)),
+        instanceId: null,
       }));
       return { models, error: null };
     } catch (e) {
@@ -113,20 +124,61 @@ export async function detectModels(providers = []) {
 }
 
 /**
- * Ensure a specific model is loaded in LM Studio (or any provider with native
- * REST API). For LM Studio:
+ * Where the active provider stands: whether it answers, its version, and which
+ * models are loaded right now. This is what the GUI's status indicator reads.
+ *
+ * Never starts or loads anything — a status poll must not spawn a server.
+ * `probed` lets a caller that already ran `detectModels` avoid a second probe.
+ *
+ * @returns {{ provider, baseUrl, reachable, version, loaded: string[], error }}
+ */
+export async function taggingStatus(provider, probed = null) {
+  if (!provider?.baseUrl) {
+    return {
+      provider: provider?.id ?? null, baseUrl: null, reachable: false,
+      version: null, loaded: [], error: "no tagging provider configured",
+    };
+  }
+  if (isOllamaProvider(provider)) return ollamaStatus(provider);
+
+  const { models, errors } = probed ?? await detectModels([provider]);
+  return {
+    provider: provider.id ?? null,
+    baseUrl: provider.baseUrl ?? null,
+    // Answering is not the same as having models: an empty list is a provider
+    // that is up with nothing downloaded, which the GUI words differently.
+    reachable: !(errors && errors.length),
+    version: null,
+    loaded: models.filter((m) => m.isLoaded).map((m) => m.id),
+    error: (errors && errors[0]) || null,
+  };
+}
+
+/**
+ * Ensure a specific model is loaded and ready to tag.
+ *
+ * Ollama: start a local `ollama serve` when it is down (`ensureOllamaRunning`),
+ * then preload the model with `keep_alive` and no prompt. A model that is not
+ * pulled is refused with the `ollama pull` command.
+ *
+ * LM Studio (any provider with the native REST API):
  *   1. Check current state via GET /api/v1/models
  *   2. If the requested model is already loaded → no-op
  *   3. If a different model is loaded → unload it first
  *   4. Load the requested model via POST /api/v1/models/load
  *
- * For Ollama/OAI providers this is a no-op (model management happens externally).
+ * A plain OpenAI-compatible endpoint loads on demand, so this is a no-op there.
  *
  * @returns {{ alreadyLoaded, loaded, loadTimeSeconds?, error? }}
  */
 export async function ensureModelLoaded(provider, modelId) {
   if (!provider?.baseUrl || !modelId) {
     return { error: "provider and modelId are required" };
+  }
+  if (isOllamaProvider(provider)) {
+    const server = await ensureOllamaRunning(provider);
+    if (server.error) return { error: server.error };
+    return loadOllamaModel(provider, modelId);
   }
   const root = provider.baseUrl.replace(/\/v1\/?$/, "");
   const authHeaders = { "Content-Type": "application/json" };
@@ -191,12 +243,16 @@ export async function ensureModelLoaded(provider, modelId) {
 
 /**
  * Resolve the id a tag pass is about to send against what the provider lists,
- * load it when the provider can (LM Studio's native REST does; Ollama and a
- * plain OpenAI endpoint load on demand), and refuse — naming the ids it does
+ * load it when the provider can (LM Studio's native REST and Ollama both do; a
+ * plain OpenAI endpoint loads on demand), and refuse — naming the ids it does
  * list — when the model is simply not there.
  *
+ * A local Ollama that is not running is started first: `resolveTaggingModel` is
+ * what every user-started tag path goes through, so this is where "start it if
+ * it isn't running" belongs. A remote base URL is never started.
+ *
  * A configured id may carry a quantisation suffix (`model@q4_k_m`): the base id
- * is what `/v1/models` lists, the suffix is what the inference server wants.
+ * is what the provider lists, the suffix is what the inference server wants.
  *
  * @returns {{ ok: true, model: string, loaded?: boolean, warning?: string }
  *         | { ok: false, error: string, listed: string[] }}
@@ -206,12 +262,22 @@ export async function resolveTaggingModel(provider, modelId) {
   if (!wanted) return { ok: false, error: "no tagging model is configured (tagging.model)", listed: [] };
   const base = wanted.replace(/@.*$/, "");
 
+  let startError = null;
+  if (isOllamaProvider(provider)) {
+    const server = await ensureOllamaRunning(provider);
+    if (!server.reachable) startError = server.error;
+  }
+
   const { models, errors } = await detectModels([provider]);
   const listed = models.map((m) => m.id);
   // Nothing to resolve against: an unreachable endpoint is the first
   // completion's failure to report, not a refusal here.
   if (listed.length === 0) {
-    return { ok: true, model: wanted, warning: (errors && errors[0]) || `provider "${provider?.id}" lists no models` };
+    return {
+      ok: true,
+      model: wanted,
+      warning: startError || (errors && errors[0]) || `provider "${provider?.id}" lists no models`,
+    };
   }
 
   const hit = models.find((m) => m.id === base)
