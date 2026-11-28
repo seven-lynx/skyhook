@@ -45,6 +45,7 @@ const COMMANDS = [
   ["emit-timer", "Regenerate the systemd timer from the fastest enabled cadence"],
   ["stats",      "Analytics: total URLs + per-seeder/category/subcategory percentages"],
   ["cache",      "Inspect / prune staged results and discovery cache (delete URLs)"],
+  ["backup",     "Copy the local SQLite DBs and state into .skyhook/backups (--keep N, --dry-run)"],
   ["sync",       "Merge staged results with a peer (Pi ⇄ PC) with URL dedup"],
   ["push",       "Push the merged staged set into the configured storage"],
   ["tag",        "Offline LLM tag worker (resumes; --mode retag-add|retag-replace, --retry-failed, --requeue-untagged)"],
@@ -89,12 +90,13 @@ function helpFor(cmd) {
     "emit-timer": "emit-timer [--dry-run]",
     stats:      "stats [--source <slug>]",
     cache:      "cache                          (list staged + discovery cache)  |  cache prune [--source X] [--category Y] [--subcategory Z] [--before DATE] [--after DATE] [--url U] [--hard]  |  cache clear <source> [--discovery] [--hard]",
+    backup:     "backup [--keep N] [--dir PATH] [--include-staged] [--dry-run]  (SQLite online backup into .skyhook/backups)",
     sync:       "sync pull <peer-id>            (merge a peer's staged results locally)  |  sync peers (list peers)",
     push:       "push [--dry-run] [--source X] [--limit N]",
     settings:   "settings                       (view)  |  settings allow-remote on|off",
     storage:    "storage                        (view)  |  storage test [--table T]",
     init:       "init [--provider stage|sqlite|supabase|postgres] [--yes]",
-    connect:    "connect [--provider supabase|postgres|sqlite|stage] [--url U] [--table T] [--columns a,b] [--schema PATH] [--db FILE] [--dry-run] [--force] [--yes]",
+    connect:    "connect [--provider supabase|postgres|sqlite|stage] [--url U] [--table T] [--columns a,b] [--schema PATH] [--db FILE] [--extra k=v,...] [--no-extra] [--conflict-key COL] [--dry-run] [--force] [--yes]",
     tui: "tui",
     serve:     "serve [--port N] [--host ADDR]  (default 127.0.0.1:4173)",
     app:       "app [--port N]  (default: a free port on 127.0.0.1)",
@@ -470,6 +472,37 @@ function cmdStats(a) {
 }
 
 // ── cache ───────────────────────────────────────────────────────────────────
+// ── backup ──────────────────────────────────────────────────────────────────
+/**
+ * Copy every configured SQLite DB and state file into `<dataDir>/backups/<stamp>/`.
+ *
+ * The databases go through SQLite's own backup API, so this is safe while the tagger or the
+ * scheduler holds them open; a file copy would produce a torn database plus an orphan `-wal`.
+ */
+async function cmdBackup(a) {
+  const { backupLocalState } = await import("../src/core/backup.js");
+  const keep = parseInt(val(a, "--keep", "2"), 10);
+  const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+  try {
+    const r = await backupLocalState({
+      dir: val(a, "--dir", null),
+      keep: Number.isFinite(keep) ? keep : 2,
+      dryRun: has(a, "--dry-run"),
+      includeStaged: has(a, "--include-staged"),
+    });
+    console.log(`\nBackup ${r.stamp}${r.dryRun ? " — dry run, nothing was written" : ""}`);
+    console.log(`  into      ${r.target}`);
+    for (const f of r.files) console.log(`  ${f.kind.padEnd(7)} ${f.name.padEnd(26)} ${mb(f.bytes)}`);
+    if (!r.files.length) console.log("  (nothing configured to back up)");
+    console.log(`  total     ${mb(r.totalBytes)}`);
+    if (r.pruned.length) console.log(`  pruned    ${r.pruned.join(", ")}`);
+    if (!r.dryRun) console.log("");
+  } catch (err) {
+    console.error(`✘ ${err.message}`);
+    process.exitCode = 1;
+  }
+}
+
 function cmdCache(a) {
   const sub = a.find((x) => !x.startsWith("--"));
   if (!sub || sub === "list") {
@@ -657,6 +690,9 @@ async function cmdConnect(a) {
     columns: val(a, "--columns", null),
     schemaFile: val(a, "--schema", null),
     dbFile: val(a, "--db", null),
+    extra: has(a, "--extra") ? val(a, "--extra", "") : undefined,
+    noExtra: has(a, "--no-extra"),
+    conflictKey: val(a, "--conflict-key", null),
     dryRun: has(a, "--dry-run"),
     force: has(a, "--force"),
     yes: has(a, "--yes") || !process.stdout.isTTY,
@@ -669,14 +705,19 @@ async function cmdConnect(a) {
     if (r.table) console.log(`  table     ${r.table}${r.rows != null ? ` (${r.rows.toLocaleString()} rows)` : ""}`);
     if (r.schema) {
       const columns = new Set(Object.values(r.schema.columns)).size;
-      console.log(`  mapping   ${Object.keys(r.schema.columns).length} canonical field(s) → ${columns} column(s)`);
+      const kept = r.preserved ? `, ${r.preserved} kept` : "";
+      const drop = r.dropped && r.dropped.length ? `, dropped ${r.dropped.join(", ")}` : "";
+      console.log(`  mapping   ${Object.keys(r.schema.columns).length} canonical field(s) → ${columns} column(s)${kept}${drop}`);
+      console.log(`  extras    ${r.schema.extra ? Object.keys(r.schema.extra).join(", ") : "(none)"}`);
     }
     if (r.envKeys.length) console.log(`  env       ${r.envKeys.join(", ")} → .env (gitignored)`);
-    const files = r.dryRun
-      ? [join(process.cwd(), "skyhook.config.json"), r.schemaFile, r.envKeys.length ? join(process.cwd(), ".env") : null]
-        .filter(Boolean)
-      : r.written;
-    for (const file of files) console.log(`  ${r.dryRun ? "would write" : "wrote     "} ${file}`);
+    if (r.sdk === false) {
+      console.log("  ⚠ @supabase/supabase-js is not installed, so a push cannot run yet:");
+      console.log("    npm i @supabase/supabase-js");
+    }
+    for (const file of r.wouldWrite) console.log(`  ${r.dryRun ? "would write" : "wrote     "} ${file}`);
+    for (const file of r.unchanged) console.log(`  unchanged ${file}`);
+    if (!r.dryRun && !r.wouldWrite.length) console.log("  nothing to change — the profile already matches this target");
     console.log(r.dryRun ? "" : "\n  verify it: skyhook storage test\n");
   } catch (err) {
     console.error(`✘ ${err.message}`);
@@ -940,6 +981,7 @@ async function main() {
     case "emit-timer": cmdEmitTimer(args); break;
     case "stats": cmdStats(args); break;
     case "cache": cmdCache(args); break;
+case "backup": await cmdBackup(args); break;
     case "sync": await cmdSync(args); break;
     case "push": await cmdPush(args); break;
     case "tag": await cmdTag(args); break;

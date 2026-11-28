@@ -29,6 +29,11 @@ It asks for the provider, the target and the credential (input hidden), probes t
 the tables that credential can read, then suggests `canonical field → your column` for the table you
 pick. `--table`, `--columns`, `--schema`, `--db` and `--yes` make it non-interactive; credentials
 then come from the environment (`SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`, `POSTGRES_URL`).
+`--extra approved=true,wilson_score=0`, `--no-extra` and `--conflict-key url` set the fixed values
+and the upsert key without a prompt.
+
+It also prints the table's row count once the table is chosen, and says so if
+`@supabase/supabase-js` is missing, because a push cannot run without it.
 
 Three rules it enforces, so a wizard cannot create the problem it is meant to remove:
 
@@ -36,6 +41,11 @@ Three rules it enforces, so a wizard cannot create the problem it is meant to re
   and (for SQLite) `dbFile`. A config file can be tracked in the repository that owns the database,
   and a key inside it is one `git add` from being published. The wizard refuses to write `.env` in a
   repository whose `.gitignore` does not list it (`--force` to override, deliberately).
+- **Re-running is a no-op.** An existing mapping is the starting point, not something to overwrite:
+  `conflictKey`, every column already mapped (a custom `title → headline` survives, because the
+  suggestion cannot rediscover it) and the `extra` block are kept, a field with no mapping is filled
+  from the real columns, and a mapped column the table no longer has is dropped by name. A file whose
+  content would not change is not rewritten — `.env` included, line endings included.
 - **It never rewrites the template.** Run inside the Skyhook source checkout, `config/schema.json`
   is the file every `init` copies, so the wizard asks for `--schema <path>` there instead.
 - **It never runs DDL.** A table the credential cannot see is an error naming the visible ones; a

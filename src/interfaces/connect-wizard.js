@@ -90,7 +90,29 @@ export function resolveSchemaTarget(cwd, requested) {
   return join(cwd, "config", "schema.json");
 }
 
-/** Merge a `storage` patch into `skyhook.config.json`, leaving every other key alone. */
+/**
+ * Does the file already hold this value?
+ *
+ * Content, not bytes: a `schema.json` written by hand with different indentation (or CRLF line
+ * endings, which is what PowerShell 5.1 and most Windows editors produce) is the same mapping, and
+ * rewriting it for formatting alone is exactly the churn idempotency is meant to remove.
+ */
+function holdsValue(file, value) {
+  if (!existsSync(file)) return false;
+  try {
+    return JSON.stringify(readJsonConfig(file)) === JSON.stringify(value);
+  } catch {
+    return false; // unreadable or not JSON: the caller's write repairs it
+  }
+}
+
+/**
+ * Merge a `storage` patch into `skyhook.config.json`, leaving every other key alone.
+ *
+ * `wrote` is false when the merge would not change the file: re-running the wizard must be a
+ * no-op, which is what CONN §2 promises a user who re-checks a working profile. `changed` says
+ * whether the value differs, so a caller can distinguish "nothing to do" from "dry run".
+ */
 export function writeStorageConfig(file, patch, { write = true } = {}) {
   const config = readJsonConfig(file);
   const before = config.storage ?? null;
@@ -99,11 +121,12 @@ export function writeStorageConfig(file, patch, { write = true } = {}) {
     if (value === undefined || value === null) delete storage[key];
   }
   config.storage = storage;
-  if (write) {
+  const changed = !holdsValue(file, config);
+  if (write && changed) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(config, null, 2) + "\n", "utf8");
   }
-  return { file, before, after: storage, wrote: write };
+  return { file, before, after: storage, wrote: write && changed, changed };
 }
 
 /**
@@ -111,10 +134,13 @@ export function writeStorageConfig(file, patch, { write = true } = {}) {
  *
  * An existing key is replaced in place, a new one is appended, and every comment, blank line and
  * unrelated key keeps its position. The values are never returned or printed — only their names.
+ * A file that already holds the same text is not rewritten (line endings included), so a repeat
+ * run leaves a user's `.env` byte-identical.
  */
 export function writeEnvKeys(file, values, { write = true } = {}) {
   const keys = Object.keys(values).filter((k) => values[k] != null && values[k] !== "");
-  const existing = existsSync(file) ? readFileSync(file, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/) : [];
+  const current = existsSync(file) ? readFileSync(file, "utf8").replace(/^\uFEFF/, "") : null;
+  const existing = current === null ? [] : current.split(/\r?\n/);
   const lines = [...existing];
   for (const key of keys) {
     const at = lines.findIndex((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
@@ -126,13 +152,21 @@ export function writeEnvKeys(file, values, { write = true } = {}) {
       lines.push(line);
     }
   }
-  if (write && keys.length) {
-    let text = lines.join("\n");
-    if (!text.endsWith("\n")) text += "\n";
+  let text = lines.join("\n");
+  if (text !== "" && !text.endsWith("\n")) text += "\n";
+  // "Nothing to change" means every target key already sits on its own line with exactly this
+  // value - not that the file's bytes match what a rewrite would produce. That keeps a CRLF
+  // `.env` (the normal shape on Windows) from being normalised by a run that changed nothing.
+  const present = keys.every((key) => {
+    const line = existing.find((l) => new RegExp(`^\\s*${key}\\s*=`).test(l));
+    return line !== undefined && line.trim() === `${key}=${values[key]}`;
+  });
+  const changed = keys.length > 0 && !present;
+  if (write && changed) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text, "utf8");
   }
-  return { file, keys, wrote: write && keys.length > 0 };
+  return { file, keys, wrote: write && changed, changed };
 }
 
 /** Build the `schema.json` body for a table and a mapping. `extra` is included only when asked for. */
@@ -144,12 +178,12 @@ export function buildSchema({ table, columns, conflictKey = "url", extra = null 
 }
 
 export function writeSchema(file, schema, { write = true } = {}) {
-  const text = JSON.stringify(schema, null, 2) + "\n";
-  if (write) {
+  const changed = !holdsValue(file, schema);
+  if (write && changed) {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text, "utf8");
+    writeFileSync(file, JSON.stringify(schema, null, 2) + "\n", "utf8");
   }
-  return { file, wrote: write, text };
+  return { file, wrote: write && changed, changed, text: JSON.stringify(schema, null, 2) + "\n" };
 }
 
 /**
@@ -315,7 +349,27 @@ export async function runConnectWizard({ cwd = process.cwd(), opts = {} } = {}) 
     columnList = raw.split(",").map((c) => c.trim()).filter(Boolean);
   }
 
+  const configFile = join(cwd, "skyhook.config.json");
+  const schemaFile = table ? resolveSchemaTarget(cwd, opts.schemaFile) : null;
+  const previous = schemaFile ? readJsonConfig(schemaFile) : {};
+  const priorColumns = previous.columns && typeof previous.columns === "object" ? previous.columns : {};
+
+  // The mapping is a merge, not a rebuild. A column the user already mapped stays mapped (the
+  // suggestion cannot rediscover a custom choice), a canonical field with no mapping is filled
+  // from the table's real columns, and a column the table no longer has is dropped and named.
   let mapping = columnList ? suggestMapping(columnList) : {};
+  const kept = [];
+  const dropped = [];
+  if (columnList) {
+    for (const [field, column] of Object.entries(priorColumns)) {
+      if (columnList.includes(column)) {
+        if (mapping[field] !== column) kept.push(field);
+        mapping[field] = column;
+      } else {
+        dropped.push(`${field} (${column})`);
+      }
+    }
+  }
   if (columnList && interactive) {
     console.log("\nSuggested mapping (canonical field → your column):");
     for (const field of CANONICAL_FIELDS) console.log(`  ${field.padEnd(16)} ${mapping[field] ?? "— not mapped"}`);
@@ -324,15 +378,25 @@ export async function runConnectWizard({ cwd = process.cwd(), opts = {} } = {}) 
     }
   }
 
-  let extra = null;
+  let extra = previous.extra ?? null;
+  if (opts.extra !== undefined) extra = opts.extra === "" ? null : parseExtra(opts.extra);
+  if (opts.noExtra) extra = null;
   if (interactive && table) {
-    if (await confirm({ message: "Set fixed values on every row (schema.extra)?", default: false })) {
-      extra = parseExtra(await input({ message: "key=value, comma-separated (e.g. approved=true)", default: "" }));
+    const had = extra && Object.keys(extra).length
+      ? Object.entries(extra).map(([k, v]) => `${k}=${v}`).join(",")
+      : "";
+    if (await confirm({ message: "Set fixed values on every row (schema.extra)?", default: Boolean(had) })) {
+      extra = parseExtra(await input({ message: "key=value, comma-separated (e.g. approved=true)", default: had }));
+    } else {
+      extra = null;
     }
   }
+  if (kept.length) console.log(`  kept from the existing mapping: ${kept.join(", ")}`);
+  if (dropped.length) console.log(`  dropped (column not in this table): ${dropped.join(", ")}`);
 
+  const conflictKey = opts.conflictKey ?? previous.conflictKey ?? "url";
   const schema = table && Object.keys(mapping).length
-    ? buildSchema({ table, columns: mapping, extra })
+    ? buildSchema({ table, columns: mapping, conflictKey, extra })
     : null;
   if (schema) {
     const verdict = validateMapping(schema, tables);
@@ -344,8 +408,24 @@ export async function runConnectWizard({ cwd = process.cwd(), opts = {} } = {}) 
     if (!ignored.ok && !opts.force) throw new Error(`${ignored.reason}. Add ".env" to .gitignore, or pass --force.`);
   }
 
-  const configFile = join(cwd, "skyhook.config.json");
-  const schemaFile = schema ? resolveSchemaTarget(cwd, opts.schemaFile) : null;
+  // The count the CLI prints: the first probe ran before a table was chosen, so a provider that
+  // counts only when asked (Supabase) needs the table handed to it.
+  let rows = probe.count ?? null;
+  if (tables && table && rows == null) {
+    const withTable = await inspectStorage({ storage }, { table });
+    rows = withTable.count ?? null;
+  }
+
+  // Say so when a push cannot work yet, instead of failing at the first upsert.
+  let sdk = true;
+  if (provider === "supabase") {
+    try {
+      await import("@supabase/supabase-js");
+    } catch {
+      sdk = false;
+    }
+  }
+
   const portable = (abs) => {
     const rel = relative(cwd, abs);
     return toPosix(rel && !rel.startsWith("..") ? rel : abs);
@@ -360,25 +440,25 @@ export async function runConnectWizard({ cwd = process.cwd(), opts = {} } = {}) 
     provider,
     target: probe.target,
     table,
-    rows: probe.count ?? null,
+    rows,
     schema,
     schemaFile,
     envKeys: Object.keys(envKeys),
+    preserved: kept.length,
+    dropped,
+    sdk,
     dryRun: Boolean(opts.dryRun),
     written: [],
+    wouldWrite: [],
+    unchanged: [],
   };
-  if (opts.dryRun) return result;
 
-  writeStorageConfig(configFile, patch);
-  result.written.push(configFile);
-  if (schema && schemaFile) {
-    writeSchema(schemaFile, schema);
-    result.written.push(schemaFile);
-  }
-  if (Object.keys(envKeys).length) {
-    writeEnvKeys(join(cwd, ".env"), envKeys);
-    result.written.push(join(cwd, ".env"));
-  }
+  const write = !opts.dryRun;
+  const note = (r, file) => (r.changed ? result.wouldWrite.push(file) : result.unchanged.push(file));
+  note(writeStorageConfig(configFile, patch, { write }), configFile);
+  if (schema && schemaFile) note(writeSchema(schemaFile, schema, { write }), schemaFile);
+  if (Object.keys(envKeys).length) note(writeEnvKeys(join(cwd, ".env"), envKeys, { write }), join(cwd, ".env"));
+  result.written = write ? [...result.wouldWrite] : [];
   return result;
 }
 

@@ -19,7 +19,8 @@ import {
   CANONICAL_FIELDS, inspectStorage, suggestMapping, validateMapping,
 } from "../src/adapters/storage/index.js";
 import {
-  buildSchema, envIsIgnored, isSourceCheckout, resolveSchemaTarget, writeEnvKeys, writeStorageConfig,
+  buildSchema, envIsIgnored, isSourceCheckout, resolveSchemaTarget, runConnectWizard,
+  writeEnvKeys, writeSchema, writeStorageConfig,
 } from "../src/interfaces/connect-wizard.js";
 import { pushStagedToStorage } from "../src/core/sync.js";
 import { writeStagedSource } from "../src/core/staged.js";
@@ -269,6 +270,155 @@ test("push --dry-run measures the set and leaves the staged file byte-identical"
     cfg.stagedDir = before.stagedDir;
     cfg.storage.provider = before.provider;
     rmSync(join(root, ".tmp-connect-push"), { recursive: true, force: true });
+  }
+});
+
+test("writeStorageConfig writes once and then reports nothing to change", () => {
+  const dir = join(tmp, "idempotent-config");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "skyhook.config.json");
+
+  const first = writeStorageConfig(file, { provider: "supabase", schemaFile: "config/schema.json" });
+  assert.equal(first.wrote, true);
+  const text = readFileSync(file, "utf8");
+
+  const again = writeStorageConfig(file, { provider: "supabase", schemaFile: "config/schema.json" });
+  assert.equal(again.changed, false, "the merge produces the same file");
+  assert.equal(again.wrote, false, "so nothing is written");
+  assert.equal(readFileSync(file, "utf8"), text);
+});
+
+test("a matching .env is not rewritten, line endings included", () => {
+  const file = join(tmp, "env-crlf", ".env");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "OTHER=1\r\nSUPABASE_URL=https://x.supabase.co\r\n");
+  const before = readFileSync(file, "utf8");
+
+  const r = writeEnvKeys(file, { SUPABASE_URL: "https://x.supabase.co" });
+  assert.equal(r.changed, false);
+  assert.equal(r.wrote, false);
+  assert.equal(readFileSync(file, "utf8"), before, "a no-op run leaves the CRLF file untouched");
+
+  const changed = writeEnvKeys(file, { SUPABASE_URL: "https://y.supabase.co" });
+  assert.equal(changed.wrote, true);
+  assert.match(readFileSync(file, "utf8"), /https:\/\/y\.supabase\.co/);
+  assert.match(readFileSync(file, "utf8"), /OTHER=1/, "unrelated keys survive the rewrite");
+});
+
+test("writeSchema leaves an identical mapping file byte-identical", () => {
+  const file = join(tmp, "schema-idempotent", "schema.json");
+  mkdirSync(dirname(file), { recursive: true });
+  const schema = buildSchema({ table: "urls", columns: { url: "url" }, extra: { approved: true } });
+  assert.equal(writeSchema(file, schema).wrote, true);
+  const text = readFileSync(file, "utf8");
+  const again = writeSchema(file, schema);
+  assert.equal(again.changed, false);
+  assert.equal(again.wrote, false);
+  assert.equal(readFileSync(file, "utf8"), text);
+});
+
+test("re-running connect preserves conflictKey, custom columns and extra", async () => {
+  const dir = join(tmp, "preserve");
+  mkdirSync(join(dir, "config"), { recursive: true });
+  const schemaFile = join(dir, "config", "schema.json");
+  const original = {
+    table: "urls",
+    conflictKey: "url",
+    columns: { url: "url", title: "headline", category_id: "cat_uuid" },
+    extra: { approved: true, wilson_score: 0 },
+  };
+  writeFileSync(schemaFile, JSON.stringify(original, null, 2) + "\n");
+  const envText = "SUPABASE_URL=https://x.supabase.co\r\nSUPABASE_SERVICE_ROLE_KEY=secret\r\n";
+  writeFileSync(join(dir, ".env"), envText);
+
+  const columns = [
+    "url", "headline", "cat_uuid", "title", "description", "og_image_url",
+    "category_id", "subcategory_id", "source", "language", "published_at", "seeder_score",
+    "approved", "wilson_score",
+  ];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts = {}) => {
+    if (opts.method === "HEAD") {
+      return { ok: true, status: 200, json: async () => ({}), headers: { get: () => "0-0/42" } };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        swagger: "2.0",
+        definitions: {
+          urls: { properties: Object.fromEntries(columns.map((c) => [c, {}])) },
+        },
+      }),
+    };
+  };
+  const saved = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  process.env.SUPABASE_URL = "https://x.supabase.co";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "secret";
+  try {
+    const opts = { yes: true, provider: "supabase", table: "urls", schemaFile: "config/schema.json" };
+    const first = await runConnectWizard({ cwd: dir, opts });
+    assert.equal(first.rows, 42, "the chosen table is counted, not left null");
+    assert.deepEqual(first.dropped, []);
+    const afterFirst = JSON.parse(readFileSync(schemaFile, "utf8"));
+    assert.deepEqual(afterFirst.extra, original.extra, "extra survives the pass");
+    assert.equal(afterFirst.conflictKey, "url", "the conflict key is not reset");
+    assert.equal(afterFirst.columns.title, "headline", "a custom column stays mapped");
+    assert.equal(afterFirst.columns.category_id, "cat_uuid", "so does a non-canonical id column");
+
+    const afterFirstText = readFileSync(schemaFile, "utf8");
+    const second = await runConnectWizard({ cwd: dir, opts });
+    assert.deepEqual(second.wouldWrite, [], "a second pass writes nothing");
+    assert.equal(readFileSync(schemaFile, "utf8"), afterFirstText,
+      "the mapping file is byte-identical after a re-run");
+    assert.equal(readFileSync(join(dir, ".env"), "utf8"), envText, "and so is .env");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (saved.url === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = saved.url;
+    if (saved.key === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = saved.key;
+  }
+});
+
+test("--extra and --conflict-key shape the schema a re-run writes", async () => {
+  const dir = join(tmp, "flags");
+  mkdirSync(join(dir, "config"), { recursive: true });
+  writeFileSync(join(dir, ".env"), "SUPABASE_URL=https://x.supabase.co\r\nSUPABASE_SERVICE_ROLE_KEY=secret\r\n");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts = {}) => {
+    if (opts.method === "HEAD") {
+      return { ok: true, status: 200, json: async () => ({}), headers: { get: () => "0-0/7" } };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        definitions: { urls: { properties: { link: {}, approved: {}, title: {} } } },
+      }),
+    };
+  };
+  const saved = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  process.env.SUPABASE_URL = "https://x.supabase.co";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "secret";
+  try {
+    const r = await runConnectWizard({
+      cwd: dir,
+      opts: {
+        yes: true, provider: "supabase", table: "urls", schemaFile: "config/schema.json",
+        extra: "approved=true", conflictKey: "link",
+      },
+    });
+    assert.deepEqual(r.schema.extra, { approved: true });
+    assert.equal(r.schema.conflictKey, "link");
+    assert.equal(r.schema.columns.url, "link", "the suggestion follows the alias");
+    assert.equal(r.rows, 7);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (saved.url === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = saved.url;
+    if (saved.key === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = saved.key;
   }
 });
 
