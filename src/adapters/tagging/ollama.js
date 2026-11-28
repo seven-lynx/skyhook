@@ -55,7 +55,10 @@ function ollamaConfig() {
 /** A provider object, a detected model (`provider: "ollama"`), or a bare base URL. */
 function baseUrlOf(provider) {
   const raw = typeof provider === "string" ? provider : provider?.baseUrl;
-  const trimmed = String(raw || DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
+  // A loop, not `/\/+$/`: a `+` replace on a caller-supplied string is a
+  // polynomial-regex alert (the shape `src/core/remote.js:66-71` uses).
+  let trimmed = String(raw || DEFAULT_BASE_URL).trim();
+  while (trimmed.endsWith("/")) trimmed = trimmed.slice(0, -1);
   return trimmed || DEFAULT_BASE_URL;
 }
 

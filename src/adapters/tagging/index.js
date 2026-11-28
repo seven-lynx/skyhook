@@ -287,6 +287,18 @@ export async function ensureModelLoaded(provider, modelId) {
 }
 
 /**
+ * `model@q4_k_m` → `model`: the base id is what a provider lists and what a
+ * preload or an unload names. `indexOf`/`slice`, not `/@.*$/` — a `.*` replace on
+ * a caller-supplied string is a polynomial-regex alert (the same reason
+ * `src/core/remote.js:66-71` loops instead of matching).
+ */
+function baseModelId(model) {
+  const id = String(model ?? "").trim();
+  const at = id.indexOf("@");
+  return at === -1 ? id : id.slice(0, at);
+}
+
+/**
  * Resolve the id a tag pass is about to send against what the provider lists,
  * load it when the provider can (LM Studio's native REST and Ollama both do; a
  * plain OpenAI endpoint loads on demand), and refuse — naming the ids it does
@@ -305,7 +317,7 @@ export async function ensureModelLoaded(provider, modelId) {
 export async function resolveTaggingModel(provider, modelId) {
   const wanted = String(modelId ?? "").trim();
   if (!wanted) return { ok: false, error: "no tagging model is configured (tagging.model)", listed: [] };
-  const base = wanted.replace(/@.*$/, "");
+  const base = baseModelId(wanted);
 
   let startError = null;
   if (isOllamaProvider(provider)) {
@@ -361,7 +373,7 @@ export async function resolveTaggingModel(provider, modelId) {
 export async function unloadModel(provider, modelId) {
   if (!provider?.baseUrl) return { error: "provider is required" };
   if (isOllamaProvider(provider)) {
-    const want = String(modelId ?? "").trim().replace(/@.*$/, "");
+    const want = baseModelId(modelId);
     if (!want) return { error: "no model to unload" };
     return unloadOllamaModel(provider, want);
   }
@@ -393,7 +405,7 @@ export async function ejectModels(provider, modelId = null) {
 
   if (isOllamaProvider(provider)) {
     const result = wanted
-      ? await unloadOllamaModel(provider, wanted.replace(/@.*$/, ""))
+      ? await unloadOllamaModel(provider, baseModelId(wanted))
       : await unloadAllOllamaModels(provider);
     if (result.error) {
       return { ok: false, provider: provider.id, model: wanted, unloaded: [], error: result.error };
