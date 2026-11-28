@@ -10,6 +10,26 @@ once the desktop track ships — a signed installer.
 
 ## [Unreleased]
 
+### Added
+
+- `skyhook backup` — copies the seeder-state DB, the offline tagging DB, the known-URLs index and
+  the JSON state into `<dataDir>/backups/<stamp>/`, each SQLite file through SQLite's own online
+  backup API so a run is safe while the tagger writes. `--keep N` prunes the oldest copies,
+  `--include-staged` adds the staged JSONL, and `--dry-run` reports the set without creating it.
+  It has no HTTP route and no GUI code: a `pipeline.jobs` entry is the button.
+
+### Changed
+
+- `skyhook connect` is idempotent. An existing `schema.json` is the starting point instead of
+  something to overwrite — `conflictKey`, every mapped column (a custom `title → headline`
+  survives) and the `extra` block are preserved, a field with no mapping is filled from the real
+  columns, and a mapped column the table has lost is dropped by name. New `--extra k=v,…`,
+  `--no-extra` and `--conflict-key` flags set them without a prompt.
+- The wizard's writers skip a file whose content would not change, so a repeat run leaves
+  `skyhook.config.json` and `.env` untouched (line endings included). The chosen table now reports
+  its row count, and a missing `@supabase/supabase-js` is named before the first push rather than
+  after it.
+
 ## [0.5.1]
 
 ### Added

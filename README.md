@@ -124,6 +124,7 @@ Env fallbacks: `FLARESOLVERR_ENABLED=1`, `FLARESOLVERR_EXE`, `FLARESOLVERR_URL`,
 | `emit-timer` | Regenerate the systemd timer unit |
 | `stats` | Totals + percentages by seeder / category / subcategory / language |
 | `cache` | Inspect / prune staged results and the discovery cache |
+| `backup` | Copy the local SQLite DBs + state into `.skyhook/backups/<stamp>/` (`--keep`, `--dry-run`, `--include-staged`) |
 | `sync pull <peer>` | Merge a peer's staged results (Pi ⇄ PC, URL dedup) |
 | `push` | Push staged results into storage (`--dry-run`, `--source`, `--limit`) |
 | `tag` | Offline LLM tag worker (resumable; `--mode retag-add\|retag-replace`, `--retry-failed`, `--requeue-untagged`, `--reask-no-tags`) |
