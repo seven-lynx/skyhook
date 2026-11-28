@@ -14,9 +14,10 @@
  * before tagging).
  */
 import { readFileSync, existsSync } from "fs";
+import { getConfig } from "../../config.js";
 import {
   ensureOllamaRunning, isOllamaProvider, loadOllamaModel, ollamaLoadedModels,
-  ollamaStatus, sameOllamaModel,
+  ollamaStatus, sameOllamaModel, unloadAllOllamaModels, unloadOllamaModel,
 } from "./ollama.js";
 
 const DETECT_TIMEOUT_MS = 10000;
@@ -124,6 +125,62 @@ export async function detectModels(providers = []) {
 }
 
 /**
+ * LM Studio's native model list, or why it could not be read.
+ *
+ * `unsupported` separates "there is no native API here" (a plain OpenAI-compatible
+ * endpoint, which loads and releases on its own) from "the server is not answering".
+ */
+async function lmStudioModels(provider) {
+  const root = provider.baseUrl.replace(/\/v1\/?$/, "");
+  const headers = {};
+  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+  const res = await fetchTimeout(`${root}/api/v1/models`, { headers });
+  if (!res) return { root, error: `Could not reach "${provider.id}" at ${root}` };
+  if (!res.ok) {
+    return {
+      root,
+      unsupported: true,
+      error: `"${provider.id}" has no model-unload API — it releases models on its own`,
+    };
+  }
+  let data;
+  try { data = await res.json(); } catch (e) {
+    return { root, error: `LM Studio response parse error: ${e.message}` };
+  }
+  return { root, headers, models: data.models || [] };
+}
+
+/**
+ * Unload LM Studio instances through `POST /api/v1/models/unload`.
+ *
+ * `modelId` limits it to one model's instances; omitted, every loaded instance
+ * goes (the eject path). The load path treats this as best effort — it never
+ * checks the result — while eject reports what refused and why.
+ *
+ * @returns {{ unloaded: string[], error?: string }} the instance ids that went away
+ */
+async function unloadLmStudioModels(root, headers, models, modelId = null) {
+  const unloaded = [];
+  const errors = [];
+  for (const m of models) {
+    const isTarget = modelId === null || m.key === modelId || m.selected_variant === modelId;
+    if (!isTarget || !Array.isArray(m.loaded_instances)) continue;
+    for (const inst of m.loaded_instances) {
+      try {
+        const res = await fetch(`${root}/api/v1/models/unload`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ instance_id: inst.id }),
+        });
+        if (res && res.ok) unloaded.push(inst.id);
+        else if (modelId !== null) errors.push(`LM Studio refused to unload ${inst.id}${res ? ` (HTTP ${res.status})` : ""}`);
+      } catch { /* best effort: the load path has always ignored this */ }
+    }
+  }
+  return { unloaded, error: errors.length ? errors.join("; ") : null };
+}
+
+/**
  * Where the active provider stands: whether it answers, its version, and which
  * models are loaded right now. This is what the GUI's status indicator reads.
  *
@@ -206,21 +263,9 @@ export async function ensureModelLoaded(provider, modelId) {
     return { alreadyLoaded: true, instanceId: match.loaded_instances[0].id };
   }
 
-  // Unload any currently loaded model(s).
-  for (const m of models) {
-    if (Array.isArray(m.loaded_instances)) {
-      for (const inst of m.loaded_instances) {
-        const unloadUrl = `${root}/api/v1/models/unload`;
-        try {
-          await fetch(unloadUrl, {
-            method: "POST",
-            headers: authHeaders,
-            body: JSON.stringify({ instance_id: inst.id }),
-          });
-        } catch { /* best effort */ }
-      }
-    }
-  }
+  // Unload any currently loaded model(s) — the same helper the eject path uses,
+  // so a load and an eject can never disagree about what an instance id is.
+  await unloadLmStudioModels(root, authHeaders, models);
 
   // Load the requested model.
   const loadUrl = `${root}/api/v1/models/load`;
@@ -299,6 +344,103 @@ export async function resolveTaggingModel(provider, modelId) {
     return { ok: true, model: wanted, warning: `could not preload "${hit.id}": ${load.error}` };
   }
   return { ok: true, model: wanted, loaded: true, loadTimeSeconds: load?.loadTimeSeconds };
+}
+
+/**
+ * Release one model from memory — the counterpart to `ensureModelLoaded`.
+ *
+ * Ollama: `keep_alive: 0` with no prompt (`unloadOllamaModel`). LM Studio: every
+ * loaded instance of that model through the native REST API. A plain
+ * OpenAI-compatible endpoint releases on its own, so it answers `unsupported`.
+ *
+ * A model that is not loaded is `alreadyUnloaded`, not an error: an eject is
+ * something a person clicks, and "it was not there" is the outcome they wanted.
+ *
+ * @returns {{ alreadyUnloaded?, unloaded?, model?, instances?, unsupported?, error? }}
+ */
+export async function unloadModel(provider, modelId) {
+  if (!provider?.baseUrl) return { error: "provider is required" };
+  if (isOllamaProvider(provider)) {
+    const want = String(modelId ?? "").trim().replace(/@.*$/, "");
+    if (!want) return { error: "no model to unload" };
+    return unloadOllamaModel(provider, want);
+  }
+
+  const state = await lmStudioModels(provider);
+  if (state.error) return { error: state.error, unsupported: state.unsupported };
+  const match = state.models.find((m) => m.key === modelId || m.selected_variant === modelId);
+  if (!Array.isArray(match?.loaded_instances) || match.loaded_instances.length === 0) {
+    return { alreadyUnloaded: true, model: modelId };
+  }
+  const { unloaded, error } = await unloadLmStudioModels(state.root, state.headers, state.models, modelId);
+  if (error) return { error, unloaded };
+  return { unloaded: unloaded.length > 0, model: modelId, instances: unloaded };
+}
+
+/**
+ * Eject: release a specific model, or everything the provider has loaded when no
+ * model is named. This is what `POST /api/tagging/models/unload` and the GUI's
+ * **Eject** button call.
+ *
+ * @returns {{ ok: boolean, provider, model, unloaded: string[],
+ *             alreadyUnloaded?: boolean, unsupported?: boolean, error?: string }}
+ */
+export async function ejectModels(provider, modelId = null) {
+  const wanted = String(modelId ?? "").trim() || null;
+  if (!provider?.baseUrl) {
+    return { ok: false, provider: null, model: wanted, unloaded: [], error: "no tagging provider is configured" };
+  }
+
+  if (isOllamaProvider(provider)) {
+    const result = wanted
+      ? await unloadOllamaModel(provider, wanted.replace(/@.*$/, ""))
+      : await unloadAllOllamaModels(provider);
+    if (result.error) {
+      return { ok: false, provider: provider.id, model: wanted, unloaded: [], error: result.error };
+    }
+    // A single unload answers a boolean, the sweep answers the names it released.
+    const names = Array.isArray(result.unloaded)
+      ? result.unloaded
+      : (result.unloaded && wanted ? [wanted] : []);
+    return {
+      ok: true, provider: provider.id, model: wanted,
+      unloaded: names, alreadyUnloaded: !!result.alreadyUnloaded,
+    };
+  }
+
+  const state = await lmStudioModels(provider);
+  if (state.error) {
+    return {
+      ok: false, provider: provider.id, model: wanted, unloaded: [],
+      error: state.error, unsupported: !!state.unsupported,
+    };
+  }
+  const { unloaded, error } = await unloadLmStudioModels(state.root, state.headers, state.models, wanted);
+  if (error) return { ok: false, provider: provider.id, model: wanted, unloaded, error };
+  return {
+    ok: true, provider: provider.id, model: wanted,
+    unloaded, alreadyUnloaded: unloaded.length === 0,
+  };
+}
+
+/**
+ * The `tagging.ollama.ejectAfterTask` switch: release the model a pass just used
+ * so a `keepAlive: -1` preload does not pin it until the next reboot.
+ *
+ * Ollama only, read at call time. The key sits under `tagging.ollama` because
+ * that is the provider Skyhook asks to hold a model; an LM Studio user unloads
+ * from LM Studio or owns the model deliberately.
+ *
+ * @returns {Promise<null | { ejected: true, unloaded: string[], alreadyUnloaded?: boolean }
+ *          | { error: string }>} null when the switch is off or the provider is not Ollama
+ */
+export async function maybeEjectAfterTask(provider, model = null) {
+  if (!isOllamaProvider(provider)) return null;
+  const cfg = getConfig().tagging?.ollama ?? {};
+  if (cfg.ejectAfterTask !== true) return null;
+  const result = await ejectModels(provider, model);
+  if (!result.ok) return { error: result.error };
+  return { ejected: true, unloaded: result.unloaded, alreadyUnloaded: !!result.alreadyUnloaded };
 }
 
 export function loadText(file) {

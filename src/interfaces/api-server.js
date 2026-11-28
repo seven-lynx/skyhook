@@ -31,7 +31,7 @@ import { mergeRemoteRows, pushStagedToStorage } from "../core/sync.js";
 import { statsFromStaged } from "../core/analytics.js";
 import { listCache, pruneStaged, clearDiscovery, clearStaged } from "../core/data.js";
 import { countMissingSync, getTasks } from "../adapters/tagging/tasks.js";
-import { detectModels, ensureModelLoaded, taggingStatus } from "../adapters/tagging/index.js";
+import { detectModels, ejectModels, ensureModelLoaded, taggingStatus } from "../adapters/tagging/index.js";
 
 // The preflight has to name every header `:151-158` accepts, not just the one a JSON body
 // needs: the GUI attaches `Authorization` whenever it has a token and `apiBase()` may point it
@@ -480,6 +480,22 @@ export function startServer(port = 4173, { host = "127.0.0.1" } = {}) {
         if (!provider) return send(res, 400, { error: "No active tagging provider configured" });
         const result = await ensureModelLoaded(provider, modelId);
         if (result.error) return send(res, 502, result);
+        return send(res, 200, result);
+      }
+
+      // ── eject: release a model, or everything loaded, from memory ────────
+      // The manual counterpart to a `keep_alive: -1` preload. No model in the
+      // body releases whatever the provider holds, which is what the GUI's
+      // Eject button sends when nothing in particular is picked.
+      if (method === "POST" && path === "/api/tagging/models/unload") {
+        const body = await readBody(req);
+        const c = getConfig();
+        const provider = (body.provider?.trim())
+          ? (c.tagging?.providers || []).find((p) => p.id === body.provider.trim())
+          : getActiveTaggingProvider();
+        if (!provider) return send(res, 400, { error: "No active tagging provider configured" });
+        const result = await ejectModels(provider, (body.model || "").trim() || null);
+        if (!result.ok) return send(res, 502, result);
         return send(res, 200, result);
       }
 

@@ -24,6 +24,12 @@ once the desktop track ships — a signed installer.
   baseUrl, reachable, version, loaded, error }`) and the Pipeline tab shows it as a
   chip beside the model list. It is read-only — a page load or a poll never starts a
   provider.
+- **Eject** — `POST /api/tagging/models/unload { model?, provider? }` releases a model
+  (Ollama `keep_alive: 0`; LM Studio's native unload) or, with no model, everything the
+  provider reports loaded. The Pipeline tab's **Eject** button sits beside **Load model**
+  and is disabled while nothing is loaded; `skyhook tag --eject` releases at the end of a
+  pass, and `tagging.ollama.ejectAfterTask: true` does it for every pass. Nothing loads a
+  model before you ask: the preload only ever follows a user-started task.
 - `skyhook backup` — copies the seeder-state DB, the offline tagging DB, the known-URLs index and
   the JSON state into `<dataDir>/backups/<stamp>/`, each SQLite file through SQLite's own online
   backup API so a run is safe while the tagger writes. `--keep N` prunes the oldest copies,

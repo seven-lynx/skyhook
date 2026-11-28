@@ -402,6 +402,60 @@ setTimeout(() => {}, 6000);
   }
 });
 
+// The eject route is the manual counterpart to a `keep_alive: -1` preload: it must reach the
+// provider and answer with what it released. The provider is stubbed at the fetch level, guarded
+// by the Ollama base URL, so the test client's own calls to this server still go out for real.
+test("api: the eject route releases what the provider has loaded", async () => {
+  const { startServer } = await import("../src/interfaces/api-server.js");
+  mkdirSync(stateDir, { recursive: true });
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  let loaded = ["qwen2.5:7b"];
+  let server;
+
+  const json = (obj) => new Response(JSON.stringify(obj), {
+    status: 200, headers: { "Content-Type": "application/json" },
+  });
+
+  try {
+    server = startServer(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    globalThis.fetch = async (url, init = {}) => {
+      const target = String(url);
+      if (!target.startsWith("http://127.0.0.1:11434")) return realFetch(url, init);
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url: target, body });
+      if (target.endsWith("/api/ps")) return json({ models: loaded.map((name) => ({ name })) });
+      if (target.endsWith("/api/generate")) {
+        loaded = loaded.filter((n) => n !== body.model);
+        return json({ done: true });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const res = await globalThis.fetch(`${base}/api/tagging/models/unload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer test-token" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 200);
+    const answer = await res.json();
+    assert.equal(answer.ok, true);
+    assert.deepEqual(answer.unloaded, ["qwen2.5:7b"]);
+
+    const ejects = calls.filter((c) => c.url.endsWith("/api/generate"));
+    assert.equal(ejects.length, 1, "one release request");
+    assert.equal(ejects[0].body.keep_alive, 0, "0 unloads now; -1 is what pinned it");
+    assert.ok(!("prompt" in ejects[0].body), "no prompt: this releases, it does not generate");
+  } finally {
+    globalThis.fetch = realFetch;
+    if (server) await new Promise((r) => server.close(r));
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 // #49: started from a directory with no `skyhook.config.json`, `loadConfig` merges the defaults
 // and the server says nothing — `/api/pipeline` then answers with the two built-in cards, which
 // is indistinguishable from a project that really defines two. The banner now names the

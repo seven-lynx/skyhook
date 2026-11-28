@@ -48,7 +48,7 @@ const COMMANDS = [
   ["backup",     "Copy the local SQLite DBs and state into .skyhook/backups (--keep N, --dry-run)"],
   ["sync",       "Merge staged results with a peer (Pi ⇄ PC) with URL dedup"],
   ["push",       "Push the merged staged set into the configured storage"],
-  ["tag",        "Offline LLM tag worker (resumes; --mode retag-add|retag-replace, --retry-failed, --requeue-untagged)"],
+  ["tag",        "Offline LLM tag worker (resumes; --mode retag-add|retag-replace, --retry-failed, --requeue-untagged, --eject)"],
   ["pull",       "Pull untagged (--force all, --index-only just the dedup index) URLs from storage"],
   ["upload",     "Upload staged URLs + local tags/attributes/quality to storage"],
   ["import-staged", "Import staged seeder JSONL into the offline DB (no Supabase round-trip)"],
@@ -93,6 +93,7 @@ function helpFor(cmd) {
     backup:     "backup [--keep N] [--dir PATH] [--include-staged] [--dry-run]  (SQLite online backup into .skyhook/backups)",
     sync:       "sync pull <peer-id>            (merge a peer's staged results locally)  |  sync peers (list peers)",
     push:       "push [--dry-run] [--source X] [--limit N]",
+    tag:        "tag [--task KEY] [--model NAME] [--provider NAME] [--mode tag|retag-add|retag-replace] [--retry-failed] [--requeue-untagged] [--reask-no-tags] [--batch-size N] [--max N] [--min-tags N] [--tier N] [--model-source X] [--eject]",
     settings:   "settings                       (view)  |  settings allow-remote on|off",
     storage:    "storage                        (view)  |  storage test [--table T]",
     init:       "init [--provider stage|sqlite|supabase|postgres] [--yes]",
@@ -839,7 +840,7 @@ async function cmdTag(a) {
   // Resolve the id the provider actually offers before the first batch, so a
   // typo — or a configured id carrying a quantisation suffix — is a refusal
   // that names the ids it has, not a run that fails half a batch in (R7).
-  const { resolveTaggingModel } = await import("../src/adapters/tagging/index.js");
+  const { resolveTaggingModel, ejectModels, maybeEjectAfterTask } = await import("../src/adapters/tagging/index.js");
   const resolved = await resolveTaggingModel(provider, model);
   if (!resolved.ok) {
     console.error(`Tag worker: ${resolved.error}`);
@@ -872,6 +873,20 @@ async function cmdTag(a) {
   } catch (err) {
     console.error("Tag worker error:", err.message);
     process.exitCode = 1;
+  } finally {
+    // `--eject`, or `tagging.ollama.ejectAfterTask`, releases the model the pass
+    // used: the preload asked for `keepAlive: -1`, so without this it stays
+    // resident until the machine reboots. Ejecting after a failure is deliberate
+    // — a crashed pass should not leave a multi-gigabyte model pinned either.
+    const result = has(a, "--eject")
+      ? await ejectModels(provider, model)
+      : await maybeEjectAfterTask(provider, model);
+    if (result?.error) console.warn(`Tag worker: model not ejected: ${result.error}`);
+    else if (result?.ejected) {
+      console.log(result.unloaded?.length
+        ? `Tag worker: ejected ${result.unloaded.join(", ")}`
+        : "Tag worker: nothing was loaded to eject");
+    }
   }
 }
 

@@ -13,6 +13,10 @@
  * The model itself is preloaded through `POST /api/generate` with `keep_alive`
  * and no prompt, which loads it without generating, and a model that is not
  * pulled is refused with the `ollama pull` command rather than downloaded here.
+ *
+ * Nothing here loads a model on its own: a probe is a GET, and the only requests
+ * that touch memory are `loadOllamaModel` and `unloadOllamaModel`, both of which
+ * a user action has to reach first.
  */
 import { spawn, spawnSync } from "child_process";
 import { existsSync } from "fs";
@@ -23,6 +27,7 @@ const DEFAULT_BASE_URL = "http://127.0.0.1:11434";
 const PROBE_TIMEOUT_MS = 5000;
 const START_TIMEOUT_MS = 20000;
 const LOAD_TIMEOUT_MS = 180000;
+const UNLOAD_TIMEOUT_MS = 15000;
 const POLL_INTERVAL_MS = 750;
 
 let _starting = null; // in-flight server start, deduped like `cloudflare.js:72`
@@ -270,5 +275,82 @@ export async function loadOllamaModel(provider, model, opts = {}) {
     model: want,
     loadTimeSeconds: fromServer ?? Math.round((Date.now() - startedAt) / 100) / 10,
     loadedModels: confirmed ?? null,
+  };
+}
+
+/**
+ * Release a model: `POST /api/generate` with `keep_alive: 0` and no `prompt`,
+ * which unloads instead of generating. A model that is not in `/api/ps` is
+ * already unloaded, so this answers without a request.
+ *
+ * This is the counterpart to `loadOllamaModel` and the fix for a preload that
+ * asked for `keep_alive: -1`: the model stays resident until something says
+ * otherwise, and this is that something.
+ *
+ * @returns {{ alreadyUnloaded?: true, unloaded?: true, loadedModels?: string[],
+ *             stillLoaded?: string[], error?: string }}
+ */
+export async function unloadOllamaModel(provider, model, opts = {}) {
+  const baseUrl = baseUrlOf(provider);
+  const want = String(model ?? "").trim();
+  if (!want) return { error: "no model to unload" };
+
+  const listed = await ollamaLoadedModels(baseUrl);
+  if (listed === null) return { error: `Ollama unreachable at ${baseUrl}` };
+  if (!listed.some((n) => sameOllamaModel(n, want))) {
+    return { alreadyUnloaded: true, loadedModels: listed };
+  }
+
+  const res = await fetchTimeout(`${baseUrl}/api/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: want, keep_alive: 0, stream: false }),
+  }, Math.max(1000, Number(opts.timeoutMs) || UNLOAD_TIMEOUT_MS));
+
+  if (!res) {
+    return { error: `Ollama at ${baseUrl} did not answer the unload request in time` };
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    return { error: `failed to unload "${want}" in Ollama: HTTP ${res.status} ${body.slice(0, 200)}` };
+  }
+
+  // `/api/ps` is the confirmation, not the request's status: the unload is
+  // asynchronous inside Ollama, so read back what is actually in memory.
+  const confirmed = await ollamaLoadedModels(baseUrl);
+  const stillLoaded = confirmed ? confirmed.filter((n) => sameOllamaModel(n, want)) : [];
+  return {
+    unloaded: stillLoaded.length === 0,
+    model: want,
+    loadedModels: confirmed ?? null,
+    stillLoaded,
+  };
+}
+
+/**
+ * Release every model `/api/ps` lists — what the GUI's **Eject** button does
+ * when no particular model is selected.
+ *
+ * One model failing does not stop the rest: the errors are collected so the
+ * caller can report them, and `unloaded` only names the ones that went away.
+ */
+export async function unloadAllOllamaModels(provider) {
+  const baseUrl = baseUrlOf(provider);
+  const listed = await ollamaLoadedModels(baseUrl);
+  if (listed === null) return { unloaded: [], error: `Ollama unreachable at ${baseUrl}` };
+  if (listed.length === 0) return { unloaded: [], alreadyUnloaded: true, loadedModels: [] };
+
+  const unloaded = [];
+  const errors = [];
+  for (const name of listed) {
+    const result = await unloadOllamaModel(provider, name);
+    if (result.error) errors.push(result.error);
+    else if (result.unloaded) unloaded.push(name);
+  }
+  const confirmed = await ollamaLoadedModels(baseUrl);
+  return {
+    unloaded,
+    loadedModels: confirmed ?? null,
+    error: errors.length ? errors.join("; ") : null,
   };
 }

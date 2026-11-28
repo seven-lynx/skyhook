@@ -45,17 +45,17 @@ The shipped defaults (`src/config.js` `DEFAULTS`), which an install without a
 
 ```yaml
 tagging:
-  enabled: true
+  enabled: false                       # `true` opts the pipeline into LLM tagging
   providers:
     - { id: ollama,   baseUrl: "http://127.0.0.1:11434" }
     - { id: lmstudio, baseUrl: "http://127.0.0.1:1234/v1" }
-    - { id: openai,   baseUrl: "https://api.openai.com/v1", apiKey: "sk-..." }
-  model: "llama3.1:8b"                 # chosen after detectModels()
+  model: null                          # set it: `skyhook tag` refuses without one
   ollama:
     autoStart: true                    # start a local `ollama serve` on demand
     exePath: null                      # only when it is not on PATH / a known location
     startTimeoutMs: 20000              # how long a start may take before the task fails
     keepAlive: -1                      # -1 = keep the preloaded model until unloaded
+    ejectAfterTask: false              # unload the model when a pass finishes
   promptFile: "config/tagging-prompt.txt"
   vocabFile:  "config/tags.json"
 ```
@@ -94,6 +94,33 @@ Two limits are deliberate:
 renders it as a chip next to the model list (`Ollama 0.12.1 · llama3.1:8b`,
 `Ollama · no model loaded`, or `Ollama · offline`). It is a read-only probe: a page
 load, a poll or a GET never starts a server.
+
+## Ejecting a model
+
+Nothing loads a model until you ask: `skyhook tag`, **Load model**, **Run task** and
+`POST /api/tagging/run` are the only entry points, and none of them runs on its own.
+
+Getting one *out* of memory is the other half. `keepAlive: -1` asks Ollama to hold
+it until something says otherwise, so a model can outlive the task that loaded it.
+Three ways to release it:
+
+| Where | What |
+|---|---|
+| GUI | **Eject** beside **Load model** on the Pipeline tab — the picked model, or everything loaded when the dropdown is left on *Configured model*. Disabled while nothing is loaded. |
+| CLI | `skyhook tag --eject` releases the model when the pass ends, success or failure. |
+| Config | `tagging.ollama.ejectAfterTask: true` does that for every pass — the CLI and the pipeline's **Start tagging** card. Off by default. |
+
+Under the hood: `POST /api/generate { model, keep_alive: 0, stream: false }` and no
+`prompt` — `0` unloads now, the mirror image of the preload. The answer is
+confirmed against `/api/ps`, so a model Ollama did not actually release is not
+reported as gone. A model that is not loaded is `alreadyUnloaded`, not an error.
+The route is `POST /api/tagging/models/unload { model?, provider? }`; with no
+model it releases everything the provider reports loaded.
+
+LM Studio releases the same way through its native API:
+`POST /api/v1/models/unload { instance_id }` for each loaded instance. A plain
+OpenAI-compatible endpoint loads and releases on its own, so an eject there
+answers `unsupported` rather than pretending.
 
 ## Model load/unload (LM Studio)
 
@@ -190,7 +217,7 @@ the model list says what the active provider has loaded right now.
 ## Programmatic
 
 ```js
-import { detectModels, tag, ensureModelLoaded, ollamaStatus, loadText } from "skyhook";
+import { detectModels, tag, ensureModelLoaded, ejectModels, ollamaStatus, loadText } from "skyhook";
 
 const { models, errors } = await detectModels(cfg.tagging.providers);
 
@@ -198,6 +225,9 @@ const { models, errors } = await detectModels(cfg.tagging.providers);
 // loads it natively (LM Studio). A missing model answers { error }.
 const loaded = await ensureModelLoaded(provider, chosenModel);
 console.log(await ollamaStatus(provider)); // { reachable, version, loaded: [...] }
+
+// Release it again — one model, or everything loaded with no id.
+console.log(await ejectModels(provider, cfg.tagging.model)); // { ok, unloaded: [...] }
 
 const tagged = await tag(rows, {
   provider: models[0],
@@ -277,10 +307,11 @@ Task fields: `key`, `label`, `promptFile` (with a `## System Prompt` section),
   `tagging.model`), set **Min tags** for the sparse-tags task, then **Run**.
   Progress streams in the live-log drawer under a `task:<key>` tab. The
   **Tagging Gaps** cards show how many URLs are missing each kind of info.
-- **CLI** — `skyhook tag --task fill-category [--model NAME] [--provider NAME] [--min-tags N]`
+- **CLI** — `skyhook tag --task fill-category [--model NAME] [--provider NAME] [--min-tags N] [--eject]`
 - **API** — `GET /api/tagging/tasks` (task list), `GET /api/tagging/models`
-  (installed models), `GET /api/tagging/missing` (counts), and
-  `POST /api/tagging/run { task, model?, provider?, minTags? }`.
+  (installed models), `GET /api/tagging/missing` (counts),
+  `POST /api/tagging/run { task, model?, provider?, minTags? }`, and
+  `POST /api/tagging/models/unload { model?, provider? }` (eject).
 ### Prompt convention
 
 Task prompts use the same `## System Prompt` section convention as

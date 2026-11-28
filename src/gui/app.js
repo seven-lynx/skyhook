@@ -1002,6 +1002,17 @@ async function renderTaggingTasks() {
     }
   }
 
+  // Eject has nothing to do until something is in memory, and the chip above is
+  // the only place that says so: a button that cannot work is disabled, not hidden.
+  const ejectBtn = $("#ejectModelBtn");
+  if (ejectBtn) {
+    const loadedNow = st && Array.isArray(st.loaded) ? st.loaded : [];
+    ejectBtn.disabled = !(st && st.reachable !== false && loadedNow.length > 0);
+    ejectBtn.title = loadedNow.length
+      ? "Unload " + loadedNow.join(", ") + " from memory"
+      : "No model is loaded";
+  }
+
   // Hint: tell the user why models might be missing.
   const hint = $("#tagModelHint");
   if (hint) {
@@ -1059,6 +1070,31 @@ async function loadSelectedModel() {
     return false;
   } finally {
     if (btn) { btn.disabled = false; btn.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg><span>Load model</span>'; }
+  }
+}
+
+/**
+ * Unload what the provider holds in memory: the picked model, or everything it
+ * has loaded when the dropdown is left on "Configured model".
+ *
+ * The button is the manual counterpart to a `keep_alive: -1` preload — the
+ * reason a model can outlive the task that loaded it.
+ */
+async function ejectModel() {
+  const { model, provider } = selectedModel();
+  const btn = $("#ejectModelBtn");
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin-pulse" aria-hidden="true"></span><span>Ejecting…</span>'; }
+  try {
+    const res = await post("/api/tagging/models/unload", model ? { model, provider: provider || undefined } : {});
+    const names = Array.isArray(res.unloaded) ? res.unloaded : [];
+    toast(names.length ? "Ejected " + names.join(", ") + "." : "Nothing was loaded to eject.", "ok");
+    return true;
+  } catch (err) {
+    toast("Eject failed: " + err.message, "err");
+    return false;
+  } finally {
+    if (btn) { btn.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#ic-power"/></svg><span>Eject</span>'; }
+    await renderTaggingTasks().catch(() => {});
   }
 }
 
@@ -2372,6 +2408,8 @@ function bind() {
   if (tt) tt.addEventListener("change", syncTagMinTags);
   const lmb = $("#loadModelBtn");
   if (lmb) lmb.addEventListener("click", loadSelectedModel);
+  const emb = $("#ejectModelBtn");
+  if (emb) emb.addEventListener("click", ejectModel);
 
   const pb = $("#pruneBtn");
   if (pb) pb.addEventListener("click", () => pruneStaged());
@@ -2617,6 +2655,7 @@ function paletteCommands() {
     { group: "Actions", label: "Run due seeders", hint: "run due", run: () => runDue() },
     { group: "Actions", label: "Prune staged URLs", hint: "curation", run: () => pruneStaged({ confirm: true }) },
     { group: "Actions", label: "Push staged to storage", hint: "pipeline", run: () => startPipeline("push") },
+    { group: "Actions", label: "Eject the loaded model", hint: "unload", run: () => ejectModel() },
     { group: "Actions", label: "Regenerate the systemd timer", hint: "timer", run: () => writeTimer() },
   );
   return rows;

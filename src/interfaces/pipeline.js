@@ -13,7 +13,7 @@ import { fileURLToPath } from "url";
 import { getConfig } from "../config.js";
 import { readStaged, writeStagedSource, groupBySource } from "../core/staged.js";
 import { pushStagedToStorage } from "../core/sync.js";
-import { detectModels, resolveTaggingModel, tag, loadText } from "../adapters/tagging/index.js";
+import { detectModels, resolveTaggingModel, tag, loadText, maybeEjectAfterTask } from "../adapters/tagging/index.js";
 import { ensureOllamaRunning, isOllamaProvider } from "../adapters/tagging/ollama.js";
 import { getCategories } from "../adapters/categories/index.js";
 import { listRunning, runJob } from "../engine/seeder-engine.js";
@@ -161,6 +161,11 @@ async function runTag() {
   for (const [src, rs] of groupBySource(tagged)) {
     writeStagedSource(src, rs.map((r) => ({ ...r, ...resolveIds(r) })));
   }
+  // `tagging.ollama.ejectAfterTask` releases the model this card just used, so a
+  // `keepAlive: -1` preload does not pin it. A failed eject is a warning: the
+  // tagged rows are already written and the next pass will reload if it must.
+  const ejected = await maybeEjectAfterTask(provider, model);
+  if (ejected?.error) console.warn(`[pipeline] tag: model not ejected: ${ejected.error}`);
   return { tagged: tagged.length };
 }
 

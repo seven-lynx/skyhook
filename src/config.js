@@ -60,11 +60,15 @@ const DEFAULTS = {
     // user starts an LLM task, `keepAlive` (-1 = until unloaded) is what the
     // preload asks the server to keep the model loaded for. `exePath` is only
     // needed when the executable is neither on PATH nor in a known location.
+    // `ejectAfterTask` releases the model when a pass finishes, so a preload
+    // that asked for -1 does not pin it; off by default, and the GUI's Eject
+    // button (or `skyhook tag --eject`) is the manual equivalent.
     ollama: {
       autoStart: true,
       exePath: null,
       startTimeoutMs: 20000,
       keepAlive: -1,
+      ejectAfterTask: false,
     },
     promptFile: "config/tagging-prompt.txt",
     vocabFile: "config/tags.json",

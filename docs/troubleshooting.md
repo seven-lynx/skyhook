@@ -64,6 +64,24 @@ ollama serve                            # start it yourself; watch what it print
 `tagging.ollama.autoStart: false` makes Skyhook report "unreachable" instead of
 starting anything — use it when a supervisor owns the server.
 
+## The model stays in memory after a task
+
+**Symptom** — `ollama ps` still lists the model long after a pass finished, and the
+GPU memory is still in use.
+
+**Cause** — the preload asks for `tagging.ollama.keepAlive: -1`, which means "keep
+it until something unloads it". A tagging request also refreshes Ollama's own
+keep-alive, so a model can outlive the pass that loaded it.
+
+**Fix** — press **Eject** on the Pipeline tab, run `skyhook tag --eject`, or set
+`tagging.ollama.ejectAfterTask: true` so every pass releases its own model. By
+hand: `POST /api/tagging/models/unload {}` on the API, or
+
+```bash
+curl -X POST http://127.0.0.1:11434/api/generate \
+  -d '{"model":"llama3.1:8b","keep_alive":0}'
+```
+
 ## The worker pauses by itself
 
 **Symptom** — `[pause] the model may have unloaded. Check that ollama is still running.`

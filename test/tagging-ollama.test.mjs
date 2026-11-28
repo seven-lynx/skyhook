@@ -4,16 +4,17 @@
  * The rules under test: `/api/ps` decides what is "loaded" (not a hard-coded
  * false), a downloaded model is preloaded with `keep_alive` and **no prompt**
  * (that loads, it does not generate), a model that is not pulled is refused
- * with the `ollama pull` command, and an Ollama that cannot be reached is the
- * first completion's failure to report rather than a refusal. Stubbed `fetch`,
- * no listener, and `autoStart` off wherever a spawn could otherwise happen.
+ * with the `ollama pull` command, an Ollama that cannot be reached is the
+ * first completion's failure to report rather than a refusal, and an eject is
+ * `keep_alive: 0` with no prompt. Stubbed `fetch`, no listener, and
+ * `autoStart` off wherever a spawn could otherwise happen.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectModels, ensureModelLoaded, resolveTaggingModel } from "../src/adapters/tagging/index.js";
+import { detectModels, ejectModels, ensureModelLoaded, maybeEjectAfterTask, resolveTaggingModel } from "../src/adapters/tagging/index.js";
 import { isLocalUrl, resolveOllamaExe } from "../src/adapters/tagging/ollama.js";
 import { getConfig } from "../src/config.js";
 
@@ -37,6 +38,11 @@ function stub({ tags = [MODEL], loaded = [] } = {}) {
     if (target.endsWith("/api/ps")) return json({ models: state.loaded.map((name) => ({ name })) });
     if (target.endsWith("/api/generate")) {
       const body = JSON.parse(init.body);
+      if (body.keep_alive === 0) {
+        // An unload: the model leaves memory, and nothing is generated.
+        state.loaded = state.loaded.filter((n) => n !== body.model);
+        return json({ model: body.model, done: true });
+      }
       if (!tags.includes(body.model)) {
         return new Response(JSON.stringify({ error: `model '${body.model}' not found` }), { status: 404 });
       }
@@ -126,6 +132,69 @@ test("only a loopback Ollama is ever started", () => {
   assert.equal(isLocalUrl("http://127.0.0.1:11434"), true);
   assert.equal(isLocalUrl("http://localhost:11434"), true);
   assert.equal(isLocalUrl("http://192.168.1.20:11434"), false, "a peer's server cannot be started here");
+});
+
+test("an eject unloads with keep_alive 0 and no prompt", async () => {
+  const { calls, state } = stub({ loaded: [MODEL] });
+  try {
+    const result = await ejectModels(provider, MODEL);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.unloaded, [MODEL]);
+    const ejects = calls.filter((c) => c.url.endsWith("/api/generate"));
+    assert.equal(ejects.length, 1, "one release, and no load");
+    assert.equal(ejects[0].body.keep_alive, 0, "0 unloads now; -1 is what pinned it");
+    assert.ok(!("prompt" in ejects[0].body), "no prompt: this releases, it does not generate");
+    assert.deepEqual(state.loaded, []);
+  } finally { globalThis.fetch = original; }
+});
+
+test("ejecting a model that is not loaded sends nothing", async () => {
+  const { calls } = stub();
+  try {
+    const result = await ejectModels(provider, MODEL);
+    assert.equal(result.ok, true);
+    assert.equal(result.alreadyUnloaded, true, "it was not there: the outcome the button wanted");
+    assert.equal(calls.filter((c) => c.url.endsWith("/api/generate")).length, 0);
+  } finally { globalThis.fetch = original; }
+});
+
+test("an eject with no model releases everything /api/ps lists", async () => {
+  const { state } = stub({ loaded: [MODEL, "other:1b"] });
+  try {
+    const result = await ejectModels(provider);
+    assert.equal(result.ok, true);
+    assert.deepEqual([...result.unloaded].sort(), ["other:1b", MODEL].sort());
+    assert.deepEqual(state.loaded, []);
+  } finally { globalThis.fetch = original; }
+});
+
+test("an unreachable Ollama is an eject error, not a silent success", async () => {
+  globalThis.fetch = async () => { throw new Error("ECONNREFUSED"); };
+  try {
+    const result = await ejectModels(provider, MODEL);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /unreachable/i);
+  } finally { globalThis.fetch = original; }
+});
+
+test("the after-task switch ejects only when the config asks", async () => {
+  const { state } = stub({ loaded: [MODEL] });
+  cfg.tagging.ollama.ejectAfterTask = false;
+  try {
+    assert.equal(await maybeEjectAfterTask(provider, MODEL), null, "off by default");
+    cfg.tagging.ollama.ejectAfterTask = true;
+    const result = await maybeEjectAfterTask(provider, MODEL);
+    assert.equal(result.ejected, true);
+    assert.deepEqual(state.loaded, [], "the pass left no model pinned");
+    assert.equal(
+      await maybeEjectAfterTask({ id: "lmstudio", baseUrl: "http://127.0.0.1:1234/v1" }, MODEL),
+      null,
+      "the key is Ollama's",
+    );
+  } finally {
+    cfg.tagging.ollama.ejectAfterTask = savedOllama.ejectAfterTask;
+    globalThis.fetch = original;
+  }
 });
 
 test("an explicitly configured executable is used, and a missing one is not searched for", () => {

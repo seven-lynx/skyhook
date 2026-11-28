@@ -27,6 +27,11 @@ export {
 export {
   loadCategories, getCategories, findSubcategory, getSubcategoryId,
 } from "./adapters/categories/index.js";
-export { detectModels, ensureModelLoaded, tag, buildPrompt, loadText, taggingStatus } from "./adapters/tagging/index.js";
-export { ollamaStatus, ensureOllamaRunning, loadOllamaModel } from "./adapters/tagging/ollama.js";
+export {
+  detectModels, ensureModelLoaded, ejectModels, unloadModel, maybeEjectAfterTask,
+  tag, buildPrompt, loadText, taggingStatus,
+} from "./adapters/tagging/index.js";
+export {
+  ollamaStatus, ensureOllamaRunning, loadOllamaModel, unloadOllamaModel, unloadAllOllamaModels,
+} from "./adapters/tagging/ollama.js";
 export { logRun, logCrash, queryRuns, getStats, runLogFile } from "./adapters/log/run-log.js";
