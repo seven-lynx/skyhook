@@ -17,7 +17,11 @@ registerStorage("stage", async (config) => {
 
   return {
     provider: "stage",
-    // Staging is the source of truth for "existing"; dedup happens in upsert().
+    // `findExisting` exists because the seed path calls it unguarded, and it reports nothing
+    // because a push appends to the very file a measurement would be taken against: dedup happens
+    // in upsert(), so "already stored" has no answer this side of writing. `reportsExisting` says
+    // so, and a dry run answers with the note instead of calling every row new.
+    reportsExisting: false,
     async findExisting() {
       return new Set();
     },

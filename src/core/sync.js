@@ -21,7 +21,9 @@ export function mergedRows({ key = "url" } = {}) {
  *
  * `dryRun` answers "what would change" through the adapter's own `findExisting()` and writes
  * nothing; `source` and `limit` narrow the set so one seeder, or one batch, can be pushed
- * deliberately. A provider without `findExisting` says so rather than reporting a made-up count.
+ * deliberately. A provider that cannot answer — no `findExisting`, or one that declares
+ * `reportsExisting: false` because the rows it is measured against are the file it appends to —
+ * says so in `note` rather than reporting a made-up count.
  */
 export async function pushStagedToStorage({ key = "url", dryRun = false, source = null, limit = null } = {}) {
   const storage = await createStorage(getConfig());
@@ -29,10 +31,15 @@ export async function pushStagedToStorage({ key = "url", dryRun = false, source 
     let rows = mergedRows({ key });
     if (source) rows = rows.filter((r) => r.source === source);
     if (Number.isFinite(limit) && limit > 0) rows = rows.slice(0, limit);
-    if (!rows.length) return { pushed: 0, skipped: 0, total: 0, dryRun };
+
+    if (!rows.length) {
+      return dryRun
+        ? { dryRun: true, total: 0, present: null, new: null, note: "there is nothing staged to push" }
+        : { pushed: 0, skipped: 0, total: 0 };
+    }
 
     if (dryRun) {
-      if (typeof storage.findExisting !== "function") {
+      if (typeof storage.findExisting !== "function" || storage.reportsExisting === false) {
         return {
           dryRun: true,
           total: rows.length,
