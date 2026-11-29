@@ -31,7 +31,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -484,6 +485,98 @@ fn set_check_on_launch(app: &AppHandle, enabled: bool) -> Result<(), String> {
     fs::write(&file, body).map_err(|err| format!("{}: {err}", file.display()))
 }
 
+/// Where the last update attempt is recorded, beside the flag it obeys.
+///
+/// `updates.json` is the switch; this is the story. It exists because the shell cannot say
+/// it any other way: a release build is `windows_subsystem = "windows"` (line 2), so an
+/// `eprintln!` here goes to a handle nobody holds — and the plugin ends the process as soon
+/// as the installer is spawned, which is why the "installed" line an `eprintln!` would print
+/// is unreachable (`tauri-plugin-updater`, `Update::install_inner`). A file in the data
+/// folder is the surface that is left, and *Open data folder* already opens it.
+fn update_status_file(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    Some(plain_path(&dir).join("update.status.json"))
+}
+
+/// Record one step of an update, and say it on stderr as well.
+///
+/// One file rewritten per step, not an append-only log: the question a person has is what
+/// happened *last* ("failed: 404 from the endpoint"), and a record that grows without bound
+/// on a box nobody looks at is a leak. `phase` is one of `checking`, `up-to-date`,
+/// `downloading`, `installing`, `failed`; `to` is the version on offer, when there is one.
+fn note_update(app: &AppHandle, phase: &str, from: &str, to: Option<&str>, message: &str) {
+    eprintln!("update[{phase}]: {message}");
+    let Some(file) = update_status_file(app) else {
+        return;
+    };
+    if let Some(dir) = file.parent() {
+        if let Err(err) = fs::create_dir_all(dir) {
+            eprintln!("update: {}: {err}", dir.display());
+            return;
+        }
+    }
+    let body = json!({
+        "at": iso8601(SystemTime::now()),
+        "phase": phase,
+        "from": from,
+        "to": to,
+        "message": message,
+    })
+    .to_string()
+        + "\n";
+    if let Err(err) = fs::write(&file, body) {
+        eprintln!("update: {}: {err}", file.display());
+    }
+}
+
+/// `2026-11-29T13:41:07Z` from a clock reading — no crate for six lines of arithmetic.
+///
+/// The civil-date conversion is Howard Hinnant's `civil_from_days`, exact for every date
+/// this program will ever see and needing no leap-second table (UTC, whole seconds).
+fn iso8601(now: SystemTime) -> String {
+    let Ok(since) = now.duration_since(UNIX_EPOCH) else {
+        return "unknown".to_string();
+    };
+    let secs = since.as_secs() as i64;
+    let rest = secs.rem_euclid(86_400);
+    let (hour, minute, second) = (rest / 3_600, (rest % 3_600) / 60, rest % 60);
+
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// What the status file says while the installer has the floor.
+const INSTALL_MESSAGE: &str = "the installer is running; the app restarts itself when it finishes";
+
+/// The hook the plugin runs immediately before it hands over to the installer.
+///
+/// It is the last moment this process is alive — `download_and_install` spawns the
+/// installer and calls `process::exit` in the same call — so the *install* can only be
+/// written down here, with the version the launch found. The sidecar dies first and
+/// unconditionally: the installer replaces the app's own exe, and a child still holding
+/// `.app-session.lock` would refuse the next launch.
+fn before_exit(app: &AppHandle, pending: &Mutex<Option<String>>) {
+    let target = pending.lock().ok().and_then(|slot| (*slot).clone());
+    if let Some(version) = target {
+        note_update(
+            app,
+            "installing",
+            env!("CARGO_PKG_VERSION"),
+            Some(&version),
+            INSTALL_MESSAGE,
+        );
+    }
+    kill_sidecar(app);
+}
+
 /// Ask the configured endpoint for a newer release, and take it if there is one.
 ///
 /// The plugin verifies the minisign signature against the public key compiled into the app
@@ -497,44 +590,135 @@ fn set_check_on_launch(app: &AppHandle, enabled: bool) -> Result<(), String> {
 /// `.app-session.lock`.
 ///
 /// `manual` only changes what is said when there is nothing to install: a launch check stays
-/// quiet, a menu click answers.
+/// quiet and leaves the status file, a menu click answers in a window.
 fn check_updates(app: &AppHandle, manual: bool) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let before_exit = {
+        let current = handle.package_info().version.to_string();
+        let from = current.as_str();
+        note_update(&handle, "checking", from, None, "asking the release channel");
+
+        // Shared with the exit hook, which the plugin calls while `check` is still to
+        // return: the version on offer is the one fact the hook cannot learn on its own.
+        let pending: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let hook = {
             let app = handle.clone();
-            move || kill_sidecar(&app)
+            let pending = pending.clone();
+            move || before_exit(&app, &pending)
         };
-        let updater = match handle.updater_builder().on_before_exit(before_exit).build() {
+        let updater = match handle.updater_builder().on_before_exit(hook).build() {
             Ok(updater) => updater,
             Err(err) => {
-                eprintln!("update: {err}");
+                note_update(&handle, "failed", from, None, &format!("cannot build the updater: {err}"));
+                if manual {
+                    open_notice(&handle, "Update check failed", &err.to_string());
+                }
                 return;
             }
         };
         let update = match updater.check().await {
             Ok(Some(update)) => update,
             Ok(None) => {
+                note_update(&handle, "up-to-date", from, None, "no newer release is published");
                 if manual {
-                    eprintln!("update: up to date ({})", env!("CARGO_PKG_VERSION"));
+                    open_notice(
+                        &handle,
+                        "Skyhook is up to date",
+                        &format!("{current} is the newest published release."),
+                    );
                 }
                 return;
             }
             Err(err) => {
-                eprintln!("update: check failed: {err}");
+                note_update(&handle, "failed", from, None, &format!("check failed: {err}"));
+                if manual {
+                    open_notice(
+                        &handle,
+                        "Update check failed",
+                        &format!("The release channel could not be read:\n\n{err}"),
+                    );
+                }
                 return;
             }
         };
         let version = update.version.clone();
-        eprintln!(
-            "update: {} -> {version}, downloading",
-            update.current_version
+        if let Ok(mut slot) = pending.lock() {
+            *slot = Some(version.clone());
+        }
+        note_update(
+            &handle,
+            "downloading",
+            from,
+            Some(&version),
+            "downloading and verifying the installer",
         );
+        if manual {
+            open_notice(
+                &handle,
+                &format!("Update {version} found"),
+                &format!(
+                    "{current} -> {version}\n\nDownloading and verifying the installer. \
+                     Windows takes over when it is done, and the app restarts itself."
+                ),
+            );
+        }
+        // On Windows the app is gone before this returns: the process exits as soon as the
+        // installer is spawned, which is what `before_exit` records.
         match update.download_and_install(|_, _| {}, || {}).await {
-            Ok(()) => eprintln!("update: {version} installed"),
-            Err(err) => eprintln!("update: download failed: {err}"),
+            Ok(()) => note_update(&handle, "installing", from, Some(&version), INSTALL_MESSAGE),
+            Err(err) => {
+                note_update(
+                    &handle,
+                    "failed",
+                    from,
+                    Some(&version),
+                    &format!("download failed: {err}"),
+                );
+                if manual {
+                    open_notice(
+                        &handle,
+                        "Update failed",
+                        &format!("{version} could not be installed:\n\n{err}"),
+                    );
+                }
+            }
         }
     });
+}
+
+/// Answer a menu click in a window, because the shell has nowhere else to say it.
+///
+/// The launch check stays silent (`docs/desktop.md`), so this is only reached from
+/// *Check for updates now* and from a failure the person asked about. The window is built
+/// on the main thread — a window is not the updater task's to make — and labelled `update`
+/// so it never collides with the dashboard's `main`. A second click replaces the first
+/// notice rather than failing on a label that already exists.
+fn open_notice(app: &AppHandle, heading: &str, body: &str) {
+    let Some(url) = Url::parse(&text_page(heading, body)).ok() else {
+        eprintln!("update: cannot build the notice page");
+        return;
+    };
+    let handle = app.clone();
+    let title = heading.to_string();
+    let queued = app.run_on_main_thread(move || {
+        if let Some(existing) = handle.get_webview_window("update") {
+            let _ = existing.close();
+        }
+        match WebviewWindowBuilder::new(&handle, "update", WebviewUrl::External(url))
+            .title(&title)
+            .inner_size(560.0, 340.0)
+            .resizable(false)
+            .build()
+        {
+            Ok(window) => {
+                let _ = window.set_focus();
+            }
+            Err(err) => eprintln!("update: {err}"),
+        }
+    });
+    if let Err(err) = queued {
+        eprintln!("update: {err}");
+    }
 }
 
 /// The dashboard: the sidecar's own origin, so every call is same-origin.
@@ -583,20 +767,24 @@ fn open_dashboard(app: &AppHandle, base_url: &str, token: &str) -> Result<(), St
     Ok(())
 }
 
-/// A page that carries the reason instead of a blank window.
+/// An escaped `data:` page: a window that carries a sentence instead of a blank frame.
 ///
-/// The usual cause is a missing `node`, and the message names the file it could
-/// not start — a stack trace says less to the person in front of the screen.
-fn failure_page(reason: &str) -> String {
-    let escaped = reason
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+/// `WebviewUrl::External` accepts a `data:` URL, which is how the shell says something
+/// without shipping a second HTML tree — the failure window has done it since the first
+/// installable build, and an update notice is the same shape with different words.
+fn text_page(heading: &str, body: &str) -> String {
+    fn escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
     let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Skyhook could not start</title>\
+        "<!doctype html><meta charset=\"utf-8\"><title>{heading}</title>\
          <body style=\"font:14px/1.6 Consolas,monospace;background:#111;color:#e8e8e8;padding:32px\">\
-         <h1 style=\"font-size:15px;color:#ff7a29\">Skyhook could not start</h1>\
-         <pre style=\"white-space:pre-wrap\">{escaped}</pre></body>"
+         <h1 style=\"font-size:15px;color:#ff7a29\">{heading}</h1>\
+         <pre style=\"white-space:pre-wrap\">{}</pre></body>",
+        escape(body),
+        heading = escape(heading)
     );
     let mut url = String::from("data:text/html;charset=utf-8,");
     for byte in html.bytes() {
@@ -607,6 +795,14 @@ fn failure_page(reason: &str) -> String {
         }
     }
     url
+}
+
+/// A page that carries the reason instead of a blank window.
+///
+/// The usual cause is a missing `node`, and the message names the file it could
+/// not start — a stack trace says less to the person in front of the screen.
+fn failure_page(reason: &str) -> String {
+    text_page("Skyhook could not start", reason)
 }
 
 fn open_failure(app: &AppHandle, reason: &str) -> Result<(), String> {

@@ -873,10 +873,13 @@ test("guard: the dist rule refuses a build that would ship a runtime it cannot r
  * what is asserted is the wiring that decides whether such a release *could* work: the
  * plugin registered, artifacts signed at build time, the endpoint on the Release, passive
  * install, a public key, the signed-version check, the launch check behind a stored flag,
- * the sidecar stopped before the installer runs, and the manifest + secrets in CI. The
- * renderer is deliberately absent — the updater is Rust-side, so the capability allow-list
- * gains nothing for it.
+ * the sidecar stopped before the installer runs, the manifest + secrets in CI, and — since
+ * a downloaded release can install into nothing and say nothing — a record of every step
+ * in a file the user can open. The renderer is deliberately absent: the updater is
+ * Rust-side, so the capability allow-list gains nothing for it.
  */
+const UPDATE_PHASES = ["checking", "up-to-date", "downloading", "installing", "failed"];
+
 function updaterWiring({ tauriConf, mainRs, distScript, latestScript, ciYaml }) {
   const updater = tauriConf.plugins?.updater ?? {};
   const endpoints = Array.isArray(updater.endpoints) ? updater.endpoints : [];
@@ -894,8 +897,24 @@ function updaterWiring({ tauriConf, mainRs, distScript, latestScript, ciYaml }) 
       && mainRs.includes("if check_on_launch_enabled(&handle) {")
       && mainRs.includes("check_updates(&handle, false)")
       && mainRs.includes("set_check_on_launch(app, wanted)"),
+    // The hook the plugin runs immediately before it hands the app over: it stops the
+    // sidecar (an orphaned child holds `.app-session.lock`) and writes the step that
+    // nothing after it could write, because the process exits inside the same call.
     childStoppedFirst:
-      mainRs.includes(".on_before_exit(before_exit)") && mainRs.includes("move || kill_sidecar(&app)"),
+      mainRs.includes(".on_before_exit(hook)")
+      && mainRs.includes("move || before_exit(&app, &pending)")
+      && /fn before_exit\([\s\S]*?kill_sidecar\(app\);/.test(mainRs),
+    outcomeRecorded:
+      mainRs.includes("fn update_status_file(")
+      && mainRs.includes("update.status.json")
+      && UPDATE_PHASES.every((phase) =>
+        new RegExp(`note_update\\(\\s*(?:&handle|app),\\s*"${phase}"`).test(mainRs),
+      ),
+    installRecordedInExitHook:
+      /fn before_exit\([\s\S]*?note_update\(\s*app,\s*"installing"/.test(mainRs),
+    manualAnswered:
+      mainRs.includes("fn open_notice(")
+      && mainRs.includes('WebviewWindowBuilder::new(&handle, "update",'),
     manifestWritten:
       distScript.includes("writeLatestJson(version, signedInstallers[0]);") && distScript.includes("latestManifest({"),
     manifestShape:
@@ -929,6 +948,9 @@ test("guard: an installed copy finds, verifies and applies a published update", 
       versionSigned: true,
       launchCheckBehindFlag: true,
       childStoppedFirst: true,
+      outcomeRecorded: true,
+      installRecordedInExitHook: true,
+      manualAnswered: true,
       manifestWritten: true,
       manifestShape: true,
       secretsInCi: true,
@@ -987,7 +1009,7 @@ test("guard: the updater rule refuses each way an installed copy would stop upda
 
   // 8. The installer runs without the sidecar being stopped first, so the orphaned child
   // holds `.app-session.lock` and the next launch is refused at it.
-  const noHook = base.mainRs.replace(".on_before_exit(before_exit)", "");
+  const noHook = base.mainRs.replace(".on_before_exit(hook)", "");
   assert.notEqual(noHook, base.mainRs, "main.rs still hooks the pre-install exit");
   assert.equal(wiring({ mainRs: noHook }).childStoppedFirst, false);
 
@@ -1013,6 +1035,25 @@ test("guard: the updater rule refuses each way an installed copy would stop upda
   const noUpload = base.ciYaml.replace("gh release upload", "echo would upload");
   assert.notEqual(noUpload, base.ciYaml, "ci.yml still attaches the artifacts");
   assert.equal(wiring({ ciYaml: noUpload }).releaseUpload, false);
+
+  // 13. Every step is still taken and none is written down, which is the state this machine
+  // was actually found in: three verified installers in %TEMP%, an app two releases behind,
+  // and no file anywhere saying which half failed.
+  const noRecord = base.mainRs.replace('"update.status.json"', '"update-nowhere.json"');
+  assert.notEqual(noRecord, base.mainRs, "main.rs still records the update beside the flag");
+  assert.equal(wiring({ mainRs: noRecord }).outcomeRecorded, false);
+
+  // 14. The exit hook stops writing the hand-over. On Windows the process is already gone
+  // when `download_and_install` returns, so this is the *only* line an install can leave.
+  const noInstall = base.mainRs.replace('"installing",', '"done",');
+  assert.notEqual(noInstall, base.mainRs, "the exit hook still records the install");
+  assert.equal(wiring({ mainRs: noInstall }).installRecordedInExitHook, false);
+
+  // 15. A manual check answers nowhere, so the one click a user makes reads as "nothing
+  // happened" — the report that started this.
+  const noNotice = base.mainRs.replace("fn open_notice(", "fn unused_notice(");
+  assert.notEqual(noNotice, base.mainRs, "main.rs still answers a manual check");
+  assert.equal(wiring({ mainRs: noNotice }).manualAnswered, false);
 });
 
 /**
