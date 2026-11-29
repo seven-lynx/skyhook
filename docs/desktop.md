@@ -59,15 +59,43 @@ its own, because a tray popup opens one level deep.
 
 | Item | What it does |
 |---|---|
+| New seeder… | Opens the New-seeder dialog on the Seeders page (`Ctrl+N`) |
 | Open data folder | Explorer at `%APPDATA%\com.sevenlynx.skyhook` |
+| Open logs folder | Explorer at `.skyhook\logs\` |
 | Open latest log | The newest file under `.skyhook\logs\` |
 | Exit | Kills the server child, then exits (`Ctrl+Q`) |
+
+**View**
+
+The six sections the rail shows, in the order it shows them — each one sets the same hash a click in
+the console sets, so there is one list of sections and it lives in the renderer.
+
+| Item | What it does |
+|---|---|
+| Dashboard, Seeders, Pipeline, Stats, Curation, Activity log | `Ctrl+1` … `Ctrl+6`; *Activity log* opens the log dock |
+| Reload window | Reloads the page against the running server (`Ctrl+R`) |
+| Fullscreen | Toggles the window (`F11`) |
 
 **Run**
 
 | Item | What it does |
 |---|---|
 | Run due now | Starts every seeder whose cadence is due, through `/api/due` → `/api/run` |
+| Run all scheduled seeders | Every seeder with a cadence set, not only what is due now (`Ctrl+Shift+R`) |
+| Stop all running jobs | The stop the console's own button performs (`/api/stop`) |
+
+**Data**
+
+The pipeline page's verbs, without opening the page. Pruning and clearing are missing on purpose:
+they delete rows, and a confirm belongs in the page that can ask.
+
+| Item | What it does |
+|---|---|
+| Push staged to database | `/api/push` — writes the staged rows through the configured storage |
+| Tag staged with LLM | `/api/pipeline/tag` — the Pipeline page's *Start tagging*, in a job |
+| Retry failed URLs | `tag --retry-failed` — the rows a failed batch stranded |
+| Open staged folder | Explorer at `.skyhook\staged` |
+| Open trash folder | Explorer at `.skyhook\trash` — what a soft prune moved |
 
 **Settings**
 
@@ -83,11 +111,15 @@ its own, because a tray popup opens one level deep.
 | Item | What it does |
 |---|---|
 | Documentation | Opens `docs/README.md` in the repository |
+| Keyboard shortcuts | The list of the console's keys and the menu's accelerators, over the window |
+| Release notes | Opens the repository's releases page |
 | Report an issue | Opens the repository's issue list |
 | About Skyhook | The shell's name, version and licence, in the native dialog |
 
-The tray icon carries *Show Skyhook*, *Run due now*, *Open latest log*, *Start with Windows* and
-*Exit*. It is deliberately not the app menu: the update toggles belong to a window you have open.
+The tray icon carries *Show Skyhook*, *Open dashboard*, *Activity log*, *Run due now*, *Stop all
+running jobs*, *Open latest log*, *Start with Windows* and *Exit*. A left click raises the window and
+the right button opens the menu. It is deliberately not the app menu: the update toggles belong to a
+window you have open.
 
 While the app runs it is also the scheduler: the sidecar asks its own server what is due once a
 minute and starts it. There is no Windows scheduled task and no systemd unit. Closing the window

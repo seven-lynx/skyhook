@@ -25,10 +25,12 @@
  * The import scan reads module *specifiers*, not raw text: `desktop/server.js`
  * names `better-sqlite3` in its docblock precisely to say it never imports it.
  *
- * The sixth family is the window's menu (#61): four named groups instead of one flat
- * command list, a tray that stays a single level with a short list of its own, a
- * native *About*, and an arm in `on_menu` behind every id the bar creates — an entry
- * with nothing behind it reads to a person as a control that is broken.
+ * The sixth family is the window's menu (#61): named groups instead of one flat command list, a
+ * tray that stays a single level with a short list of its own, a native *About*, an arm in
+ * `on_menu` behind every id the bar creates — an entry with nothing behind it reads to a person as
+ * a control that is broken — and, since *View* grew, every section the shell sends the window to
+ * being one the renderer actually routes: an unknown hash falls back to the dashboard there, so a
+ * renamed section would leave a menu item that quietly opens the wrong screen.
  *
  * The seventh family is the version every manifest states in its own dialect, and
  * which nothing compared (#56): the shell's up-to-date line prints
@@ -276,12 +278,32 @@ function menuShape(mainRs) {
   const onMenu = between("fn on_menu(", "fn kill_sidecar(");
   const ids = [...mainRs.matchAll(/_id\(\s*app,\s*"([a-z-]+)"/g)].map((match) => match[1]);
   return {
-    grouped: ["File", "Run", "Settings", "Help"].every(
+    grouped: ["File", "View", "Run", "Data", "Settings", "Help"].every(
       (label) => appMenu.includes("Submenu::with_items(") && appMenu.includes(`"${label}"`),
     ),
     trayIsFlat: trayMenu.includes("Menu::with_items(") && !trayMenu.includes("Submenu::"),
     about: appMenu.includes("PredefinedMenuItem::about("),
     everyIdAnswered: ids.length > 0 && ids.every((id) => onMenu.includes(`"${id}" =>`)),
+  };
+}
+
+/**
+ * Every section the shell sends the window to, and any the renderer does not route.
+ *
+ * The *View* items and the tray's two navigation items are one `send_to` hash each. The renderer
+ * answers an unknown hash with its dashboard (`parseRoute`'s fallback), so a section renamed on one
+ * side would leave a menu item that opens the wrong screen — silently, and looking like a bug in
+ * the screen rather than in the menu. `#/` is the dashboard and matches nothing here on purpose:
+ * it is the fallback itself.
+ */
+function reachableSections(mainRs, appJs) {
+  const sent = [...mainRs.matchAll(/send_to\(app,\s*"#\/([a-z-]+)/g)].map((match) => match[1]);
+  const routed = new Set(
+    [...appJs.matchAll(/parts\[0\] === "([a-z]+)"/g)].map((match) => match[1]),
+  );
+  return {
+    sent,
+    missing: sent.filter((section) => !routed.has(section.split("/")[0])),
   };
 }
 
@@ -662,7 +684,7 @@ test("guard: the menu bar is grouped, and the tray stays one level deep", () => 
       about: true,
       everyIdAnswered: true,
     },
-    "the window's menu bar is File, Run, Settings and Help; the tray is the short list",
+    "the window's menu bar is File, View, Run, Data, Settings and Help; the tray is the short list",
   );
 });
 
@@ -693,6 +715,34 @@ test("guard: the menu rule refuses a flat bar and an id with nothing behind it",
   const orphan = mainRs.replace('"report-issue" => open_url(app, ISSUES_URL),', "");
   assert.notEqual(orphan, mainRs, "on_menu still answers report-issue");
   assert.equal(menuShape(orphan).everyIdAnswered, false);
+});
+
+test("guard: every section the shell sends the window to is one the renderer routes", () => {
+  const wiring = reachableSections(readFileSync(shellMain, "utf8"), readFileSync(guiApp, "utf8"));
+  assert.ok(
+    wiring.sent.length >= 7,
+    "the View menu and the tray point at sections — an empty scan would pass vacuously",
+  );
+  assert.deepEqual(
+    wiring.missing,
+    [],
+    "a hash the renderer does not route opens its dashboard instead, so the item names a screen it never shows",
+  );
+});
+
+test("guard: the section rule refuses a menu that names a screen the renderer dropped", () => {
+  const mainRs = readFileSync(shellMain, "utf8");
+  const appJs = readFileSync(guiApp, "utf8");
+
+  // The renderer renames the section and the menu keeps the old hash.
+  const renamed = appJs.replace('parts[0] === "curation"', 'parts[0] === "curate"');
+  assert.notEqual(renamed, appJs, "parseRoute still routes curation");
+  assert.deepEqual(reachableSections(mainRs, renamed).missing, ["curation"]);
+
+  // The shell edits a hash into one nothing routes at all.
+  const stray = mainRs.replace('send_to(app, "#/stats"', 'send_to(app, "#/analytics"');
+  assert.notEqual(stray, mainRs, "the View menu still points at stats");
+  assert.deepEqual(reachableSections(stray, appJs).missing, ["analytics"]);
 });
 
 test("guard: a fresh checkout carries every piece the installer build needs", () => {

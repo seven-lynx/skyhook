@@ -832,6 +832,13 @@ body.resizing { user-select: none; }
 }
 .field > .hint { font-size: var(--text-xs); color: var(--text-subtle); }
 
+/* The Help → Keyboard shortcuts sheet: one chord per row, aligned so the list scans down the
+ * column. `kbd` carries its own border and padding (section 3). */
+.keyrow { display: flex; align-items: baseline; gap: var(--space-3); }
+.keyrow > kbd { flex: 0 0 11rem; text-align: center; }
+.keyrow > span { font-size: var(--text-sm); }
+.keyrow + .keyrow { margin-top: var(--space-2); }
+
 /* Two idioms for one control: `.field` wraps its label, and a bare `<div>` in a two-column
  * grid does not (app.js:1185-1190). Style the label itself so both read as one system. */
 label[for] {

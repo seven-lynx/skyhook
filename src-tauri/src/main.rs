@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use tauri::menu::{
     AboutMetadata, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_opener::OpenerExt;
@@ -343,6 +343,35 @@ fn run_due(base_url: &str, token: Option<&str>) -> Result<usize, String> {
     Ok(sources.len())
 }
 
+/// Menu action *Run all scheduled seeders* — every source the user asked to keep running.
+///
+/// `/api/due` answers "what is due now"; this is the wider set, so it asks `/api/seeders` for the
+/// rows whose cadence is `scheduled` and starts them. `/api/run` reports a source already in
+/// flight instead of refusing the batch (`api-server.js:261-292`), so the count returned here is
+/// what the server actually started, not what was asked for.
+fn run_all(base_url: &str, token: Option<&str>) -> Result<usize, String> {
+    let raw = request(base_url, "GET", "/api/seeders?limit=5000", token, "")?;
+    let rows: Value =
+        serde_json::from_str(&raw).map_err(|err| format!("/api/seeders: {err}"))?;
+    let sources: Vec<String> = rows
+        .as_array()
+        .ok_or_else(|| "/api/seeders: expected a list".to_string())?
+        .iter()
+        .filter(|row| row.get("scheduled").and_then(Value::as_bool) == Some(true))
+        .filter_map(|row| row.get("source").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if sources.is_empty() {
+        return Ok(0);
+    }
+    let body = json!({ "sources": sources }).to_string();
+    let reply = request(base_url, "POST", "/api/run", token, &body)?;
+    let started = serde_json::from_str::<Value>(&reply).unwrap_or(Value::Null);
+    Ok(started
+        .get("started")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len))
+}
+
 /// The newest log file under `<root>/.skyhook/logs`, for *Open latest log*.
 fn latest_log(root: &Path) -> Option<PathBuf> {
     fs::read_dir(root.join(".skyhook").join("logs"))
@@ -351,6 +380,69 @@ fn latest_log(root: &Path) -> Option<PathBuf> {
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
         .max_by_key(|entry| entry.metadata().and_then(|meta| meta.modified()).ok())
         .map(|entry| entry.path())
+}
+
+/// Hand a path to the OS — the verb *Open data folder* has always used.
+fn open_path(app: &AppHandle, path: PathBuf, label: &str) {
+    if let Err(err) = app.opener().open_path(path.to_string_lossy(), None::<String>) {
+        eprintln!("{label}: {err}");
+    }
+}
+
+/// Open a directory the sidecar owns, creating it when nothing has been written there yet.
+///
+/// `.skyhook/staged` and `.skyhook/trash` only exist once something has been staged or pruned, and
+/// an item that fails on a fresh install because the folder it names has never been written is
+/// still the folder it names — so the folder is made, not refused.
+fn open_dir(app: &AppHandle, dir: PathBuf, label: &str) {
+    if let Err(err) = fs::create_dir_all(&dir) {
+        eprintln!("{label}: {err}");
+        return;
+    }
+    open_path(app, dir, label);
+}
+
+/// Send the window to one of the renderer's own hash routes.
+///
+/// The hash is the same verb the rail uses, so the shell reimplements no screen: a hash the
+/// renderer does not know falls back to its dashboard there. The window is raised first, because a
+/// menu item — or a tray item — is reached from a window that may be behind another app.
+fn send_to(app: &AppHandle, hash: &str, label: &str) {
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            if let Err(err) = window.eval(format!("location.hash = '{hash}';")) {
+                eprintln!("{label}: {err}");
+            }
+        }
+        None => eprintln!("{label}: no window yet"),
+    }
+}
+
+/// Fire a POST at the sidecar from a worker thread and log the answer.
+///
+/// `/api/push` answers only when the whole staged set has been written, and a menu click runs on
+/// the window's own thread — so a verb that can take a minute is sent off it rather than freezing
+/// the window it was clicked in. The reply is trimmed: `/api/push` returns a per-row result, and
+/// this is a log line, not a report.
+fn post_in_background(app: &AppHandle, path: &'static str, label: &'static str, body: &'static str) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let session = handle.state::<Session>();
+        let Some(base) = session.base_url() else {
+            eprintln!("{label}: no session yet");
+            return;
+        };
+        match request(&base, "POST", path, session.token().as_deref(), body) {
+            Ok(raw) => {
+                let short: String = raw.trim().chars().take(200).collect();
+                eprintln!("{label}: {short}");
+            }
+            Err(err) => eprintln!("{label}: {err}"),
+        }
+    });
 }
 
 /// Where *check for updates automatically* is kept, beside the sidecar's data root.
@@ -527,15 +619,22 @@ fn open_failure(app: &AppHandle, reason: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The two links in *Help*, one line each so a moved doc or a renamed repo is one edit.
+/// The links in *Help*, one line each so a moved doc or a renamed repo is one edit.
 const DOCS_URL: &str = "https://github.com/seven-lynx/skyhook/blob/main/docs/README.md";
 const ISSUES_URL: &str = "https://github.com/seven-lynx/skyhook/issues";
+const RELEASES_URL: &str = "https://github.com/seven-lynx/skyhook/releases";
 
-/// The window's menu bar: *File*, *Run*, *Settings* and *Help*.
+/// The window's menu bar: *File*, *View*, *Run*, *Data*, *Settings* and *Help*.
 ///
 /// On Windows the app menu *is* the menu bar, so a flat list of every command reads as a row of
 /// unrelated buttons. The items are therefore grouped by what they are for: housekeeping in
-/// *File*, the one action in *Run*, every preference in *Settings*, the links in *Help*.
+/// *File*, the renderer's sections in *View*, the batch verbs in *Run*, the pipeline's verbs in
+/// *Data*, every preference in *Settings*, the links in *Help*.
+///
+/// *View* and *Data* deliberately own no screens and no state: *View* sets the same
+/// `location.hash` the rail sets, and *Data* calls the same routes the pipeline page's cards call.
+/// A second copy of either — a Rust-side section list, a Rust-side "what push does" — is how the
+/// two surfaces would start disagreeing.
 ///
 /// *Start with Windows* is a check item whose mark is read from the OS's own Run entry, so an
 /// install where the entry exists shows it — nothing here remembers the answer. *Check for
@@ -574,17 +673,63 @@ fn build_app_menu(
         "File",
         true,
         &[
+            &MenuItem::with_id(app, "new-seeder", "New seeder…", true, Some("CmdOrCtrl+N"))?,
+            &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "open-data", "Open data folder", true, None::<&str>)?,
+            &MenuItem::with_id(app, "open-logs", "Open logs folder", true, None::<&str>)?,
             &MenuItem::with_id(app, "open-log", "Open latest log", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", "Exit", true, Some("CmdOrCtrl+Q"))?,
+        ],
+    )?;
+    // The renderer's six sections, in the order its rail shows them. Each item sets the hash the
+    // rail already sets — the section list is written once, in `src/gui/app.js` (`ROUTE_TITLES`).
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &MenuItem::with_id(app, "go-dashboard", "Dashboard", true, Some("CmdOrCtrl+1"))?,
+            &MenuItem::with_id(app, "go-seeders", "Seeders", true, Some("CmdOrCtrl+2"))?,
+            &MenuItem::with_id(app, "go-pipeline", "Pipeline", true, Some("CmdOrCtrl+3"))?,
+            &MenuItem::with_id(app, "go-stats", "Stats", true, Some("CmdOrCtrl+4"))?,
+            &MenuItem::with_id(app, "go-curation", "Curation", true, Some("CmdOrCtrl+5"))?,
+            &MenuItem::with_id(app, "go-activity", "Activity log", true, Some("CmdOrCtrl+6"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "reload-window", "Reload window", true, Some("CmdOrCtrl+R"))?,
+            &MenuItem::with_id(app, "toggle-fullscreen", "Fullscreen", true, Some("F11"))?,
         ],
     )?;
     let run = Submenu::with_items(
         app,
         "Run",
         true,
-        &[&MenuItem::with_id(app, "run-due", "Run due now", true, None::<&str>)?],
+        &[
+            &MenuItem::with_id(app, "run-due", "Run due now", true, None::<&str>)?,
+            &MenuItem::with_id(
+                app,
+                "run-all",
+                "Run all scheduled seeders",
+                true,
+                Some("CmdOrCtrl+Shift+R"),
+            )?,
+            &MenuItem::with_id(app, "stop-all", "Stop all running jobs", true, None::<&str>)?,
+        ],
+    )?;
+    // The pipeline page's own verbs. The two curation items are absent on purpose: pruning and
+    // clearing keep their confirm in the page, and a menu cannot ask.
+    let data = Submenu::with_items(
+        app,
+        "Data",
+        true,
+        &[
+            &MenuItem::with_id(app, "push-staged", "Push staged to database", true, None::<&str>)?,
+            &MenuItem::with_id(app, "tag-staged", "Tag staged with LLM", true, None::<&str>)?,
+            &MenuItem::with_id(app, "retry-failed", "Retry failed URLs", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "open-staged", "Open staged folder", true, None::<&str>)?,
+            &MenuItem::with_id(app, "open-trash", "Open trash folder", true, None::<&str>)?,
+        ],
     )?;
     let settings = Submenu::with_items(
         app,
@@ -605,6 +750,8 @@ fn build_app_menu(
         true,
         &[
             &MenuItem::with_id(app, "docs", "Documentation", true, None::<&str>)?,
+            &MenuItem::with_id(app, "shortcuts", "Keyboard shortcuts", true, None::<&str>)?,
+            &MenuItem::with_id(app, "release-notes", "Release notes", true, None::<&str>)?,
             &MenuItem::with_id(app, "report-issue", "Report an issue", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::about(
@@ -626,15 +773,17 @@ fn build_app_menu(
             )?,
         ],
     )?;
-    Menu::with_items(app, &[&file, &run, &settings, &help])
+    Menu::with_items(app, &[&file, &view, &run, &data, &settings, &help])
 }
 
 /// The tray menu: the short list, flat.
 ///
 /// A tray popup opens one level deep, so this is not the app menu with fewer separators — it is
 /// the handful of things worth reaching with no window in front of you. *Show Skyhook* is the
-/// same focus a second launch gets; *Start with Windows* is the one preference that matters
-/// there, so the update toggles stay in the window's *Settings*.
+/// same focus a second launch gets; *Open dashboard* and *Activity log* are the two places a
+/// person comes back to, and both go through `send_to`, so an item clicked from the tray raises
+/// the window it navigates. *Start with Windows* is the one preference that matters there, so the
+/// update toggles stay in the window's *Settings*.
 fn build_tray_menu(app: &AppHandle, autostart_checked: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let autostart = CheckMenuItem::with_id(
         app,
@@ -648,7 +797,11 @@ fn build_tray_menu(app: &AppHandle, autostart_checked: bool) -> tauri::Result<Me
         app,
         &[
             &MenuItem::with_id(app, "show-window", "Show Skyhook", true, None::<&str>)?,
+            &MenuItem::with_id(app, "go-dashboard", "Open dashboard", true, None::<&str>)?,
+            &MenuItem::with_id(app, "go-activity", "Activity log", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "run-due", "Run due now", true, None::<&str>)?,
+            &MenuItem::with_id(app, "stop-all", "Stop all running jobs", true, None::<&str>)?,
             &MenuItem::with_id(app, "open-log", "Open latest log", true, None::<&str>)?,
             &autostart,
             &PredefinedMenuItem::separator(app)?,
@@ -702,21 +855,56 @@ fn open_url(app: &AppHandle, url: &str) {
 fn on_menu(app: &AppHandle, id: &str) {
     let session = app.state::<Session>();
     match id {
+        // Every *Open …* item is the same verb: hand a path to the OS. The folders go through
+        // `open_dir`, which makes one that has never been written — `staged` and `trash` only
+        // exist once something has been staged or pruned.
         "open-data" => match session.root() {
-            Some(root) => {
-                if let Err(err) = app.opener().open_path(root.to_string_lossy(), None::<String>) {
-                    eprintln!("open data folder: {err}");
-                }
-            }
+            Some(root) => open_path(app, root, "open data folder"),
             None => eprintln!("open data folder: no session yet"),
         },
+        "open-logs" => match session.root() {
+            Some(root) => open_dir(app, root.join(".skyhook").join("logs"), "open logs folder"),
+            None => eprintln!("open logs folder: no session yet"),
+        },
         "open-log" => match session.root().and_then(|root| latest_log(&root)) {
-            Some(log) => {
-                if let Err(err) = app.opener().open_path(log.to_string_lossy(), None::<String>) {
-                    eprintln!("open latest log: {err}");
+            Some(log) => open_path(app, log, "open latest log"),
+            None => eprintln!("open latest log: no log file yet"),
+        },
+        "open-staged" => match session.root() {
+            Some(root) => open_dir(app, root.join(".skyhook").join("staged"), "open staged folder"),
+            None => eprintln!("open staged folder: no session yet"),
+        },
+        "open-trash" => match session.root() {
+            Some(root) => open_dir(app, root.join(".skyhook").join("trash"), "open trash folder"),
+            None => eprintln!("open trash folder: no session yet"),
+        },
+        // *View*, and the tray's two navigation items: one hash on the window, which is the same
+        // move the rail makes.
+        "go-dashboard" => send_to(app, "#/", "open dashboard"),
+        "go-seeders" => send_to(app, "#/seeders", "open seeders"),
+        "go-pipeline" => send_to(app, "#/pipeline", "open pipeline"),
+        "go-stats" => send_to(app, "#/stats", "open stats"),
+        "go-curation" => send_to(app, "#/curation", "open curation"),
+        "go-activity" => send_to(app, "#/log", "open activity log"),
+        // The one route that exists for the menu: the renderer opens its own New-seeder dialog on
+        // it and replaces the hash, so a reload does not reopen a dialog the user closed.
+        "new-seeder" => send_to(app, "#/seeders/new", "new seeder"),
+        "reload-window" => match app.get_webview_window("main") {
+            Some(window) => {
+                if let Err(err) = window.eval("location.reload();") {
+                    eprintln!("reload window: {err}");
                 }
             }
-            None => eprintln!("open latest log: no log file yet"),
+            None => eprintln!("reload window: no window yet"),
+        },
+        "toggle-fullscreen" => match app.get_webview_window("main") {
+            Some(window) => {
+                let wanted = !window.is_fullscreen().unwrap_or(false);
+                if let Err(err) = window.set_fullscreen(wanted) {
+                    eprintln!("fullscreen: {err}");
+                }
+            }
+            None => eprintln!("fullscreen: no window yet"),
         },
         "run-due" => match session.base_url() {
             Some(base) => match run_due(&base, session.token().as_deref()) {
@@ -726,6 +914,25 @@ fn on_menu(app: &AppHandle, id: &str) {
             },
             None => eprintln!("run due: no session yet"),
         },
+        // The wider run: every seeder whose cadence is `scheduled`, not only what is due now.
+        "run-all" => match session.base_url() {
+            Some(base) => {
+                let token = session.token();
+                std::thread::spawn(move || match run_all(&base, token.as_deref()) {
+                    Ok(0) => eprintln!("run all: nothing is scheduled"),
+                    Ok(count) => eprintln!("run all: started {count} seeder(s)"),
+                    Err(err) => eprintln!("run all: {err}"),
+                });
+            }
+            None => eprintln!("run all: no session yet"),
+        },
+        "stop-all" => post_in_background(app, "/api/stop", "stop all", "{}"),
+        // The pipeline page's own verbs, fired exactly as its cards fire them. All three answer
+        // with a job key; `/api/push` only after the staged set has been written, which is why
+        // every one of them runs off the window's thread (`post_in_background`).
+        "push-staged" => post_in_background(app, "/api/push", "push staged", ""),
+        "tag-staged" => post_in_background(app, "/api/pipeline/tag", "tag staged", ""),
+        "retry-failed" => post_in_background(app, "/api/pipeline/tag-retry-failed", "retry failed", ""),
         // The same focus a second launch gets, for a window behind another app.
         "show-window" => match app.get_webview_window("main") {
             Some(window) => {
@@ -737,15 +944,20 @@ fn on_menu(app: &AppHandle, id: &str) {
         },
         // The hash route the rail already uses, so the window lands on the page the shell
         // would otherwise have to reimplement.
-        "open-settings" => match app.get_webview_window("main") {
+        "open-settings" => send_to(app, "#/settings", "open settings"),
+        "docs" => open_url(app, DOCS_URL),
+        // The shortcut list has to name the page's own keys, so it lives in the renderer and
+        // `applyDesktopChrome` leaves one bridge to it. Optional chaining: a page without the
+        // bridge logs nothing instead of throwing on a menu click.
+        "shortcuts" => match app.get_webview_window("main") {
             Some(window) => {
-                if let Err(err) = window.eval("location.hash = '#/settings';") {
-                    eprintln!("open settings: {err}");
+                if let Err(err) = window.eval("window.__skyhookShell?.shortcuts?.();") {
+                    eprintln!("keyboard shortcuts: {err}");
                 }
             }
-            None => eprintln!("open settings: no window yet"),
+            None => eprintln!("keyboard shortcuts: no window yet"),
         },
-        "docs" => open_url(app, DOCS_URL),
+        "release-notes" => open_url(app, RELEASES_URL),
         "report-issue" => open_url(app, ISSUES_URL),
         // A per-user Run entry, written and read by the plugin: the OS keeps this
         // fact, so a reinstall or a manual edit of the registry shows through.
@@ -799,8 +1011,22 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id("skyhook")
         .tooltip("Skyhook")
         .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
+        // Left button raises the window, right button opens the menu — the shape a tray icon has
+        // everywhere. A left click that only opened the menu made *Show Skyhook* the sole route
+        // back to the window it names.
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                // The same arm a second launch takes, so the two ways back cannot drift.
+                on_menu(tray.app_handle(), "show-window");
+            }
+        });
     if let Some(icon) = app.default_window_icon().cloned() {
         tray = tray.icon(icon);
     }

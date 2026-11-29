@@ -255,6 +255,9 @@ function parseRoute() {
   const hash = window.location.hash.replace(/^#/, "") || "/";
   const parts = hash.split("/").filter(Boolean);
   if (parts.length === 0) return { name: "dashboard", params: {} };
+  // `#/seeders/new` is the shell's *File → New seeder…*: the section, plus a request for the
+  // dialog the section already owns. `handleRouteChange` consumes it and rewrites the hash.
+  if (parts[0] === "seeders" && parts[1] === "new") return { name: "seeders", params: { compose: true } };
   if (parts[0] === "seeders") return { name: "seeders", params: {} };
   if (parts[0] === "log") return { name: "log", params: { source: parts[1] ? decodeURIComponent(parts[1]) : null } };
   if (parts[0] === "pipeline") return { name: "pipeline", params: {} };
@@ -306,6 +309,13 @@ function handleRouteChange() {
   if (route.name === "timer" && !isPiNode()) { navigate("#/"); return; }
   if (route.name === "dashboard") renderDashboard();
   if (route.name === "seeders") renderSeeders();
+  // The shell's *New seeder…* is a route rather than an eval'd click: the renderer owns the
+  // dialog, and a hash stays a hash. The URL is rewritten in the same breath, so a reload — or the
+  // poll that follows — does not reopen a dialog the user has already closed.
+  if (route.name === "seeders" && r.params.compose) {
+    window.location.hash = "#/seeders";
+    openBuildModal();
+  }
   if (route.name === "pipeline") renderPipeline();
   if (route.name === "stats") renderAnalytics();
   if (route.name === "curation") renderCuration();
@@ -2784,6 +2794,41 @@ function wirePalette() {
   layer.addEventListener("click", (e) => { if (e.target === layer) closePalette(); });
 }
 
+/* The page's own keys, in one list: the keydown handler in `bind()` wires them, this table names
+ * them, and the shell's *Help → Keyboard shortcuts* opens it. A key added to that handler belongs
+ * here too, or it is a shortcut nobody can find. */
+const SHORTCUT_ROWS = [
+  ["Ctrl+K", "Command palette — every section, seeder and action"],
+  ["/", "Focus the filter"],
+  ["r", "Refresh everything"],
+  ["g then d / s / p / c", "Go to Dashboard, Seeders, Pipeline, Curation"],
+  ["F6 / Shift+F6", "Next or previous region"],
+  ["Esc", "Close the dialog or the palette"],
+  ["Ctrl+1 … Ctrl+6", "The shell's View menu: the six sections, in rail order"],
+  ["Ctrl+N", "New seeder (shell menu)"],
+  ["Ctrl+Shift+R", "Run every scheduled seeder (shell menu)"],
+];
+function openShortcuts() {
+  openModal((modal) => {
+    modal.classList.add("wide");
+    const body = document.createElement("div");
+    body.className = "modal-body";
+    for (const [keys, what] of SHORTCUT_ROWS) {
+      const row = document.createElement("div");
+      row.className = "keyrow";
+      const chord = document.createElement("kbd");
+      chord.textContent = keys;
+      const label = document.createElement("span");
+      label.textContent = what;
+      row.append(chord, label);
+      body.appendChild(row);
+    }
+    const close = mkBtn("Close", "btn-primary");
+    close.addEventListener("click", closeModal);
+    modalShell(modal, { title: "Keyboard shortcuts", body, actions: [close] });
+  });
+}
+
 /* The affordances a window cannot honour, removed rather than hidden so nothing in
  * the DOM can be tabbed to or brought back by a later render: the API-base prompt
  * (the shell chose the server) and the PWA manifest (a webview cannot install one). */
@@ -2791,6 +2836,9 @@ function applyDesktopChrome() {
   if (!isDesktop()) return;
   $("#apiBaseBtn")?.remove();
   document.querySelector('link[rel="manifest"]')?.remove();
+  // The shell's Help menu calls the sheet above; only the page knows its own keys, so the menu
+  // holds a door to this list rather than a second copy of it.
+  window.__skyhookShell = { shortcuts: openShortcuts };
 }
 
 async function init() {
