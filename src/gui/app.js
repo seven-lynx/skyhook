@@ -3,6 +3,11 @@
 
 "use strict";
 
+// The request seam lives in its own module so a test can drive it (`test/gui-client.test.mjs`,
+// #70). It takes the base URL and the token as arguments, which is why `apiBase()` and
+// `desktopToken()` stay here: they are the two things only this file knows.
+import { request, MODEL_LOAD_TIMEOUT_MS } from "./api-client.js";
+
 const $  = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -64,8 +69,6 @@ const state = {
  * the shell stating it. */
 const isDesktop = () => Boolean(window.__SKYHOOK_DESKTOP__);
 
-const REQUEST_TIMEOUT_MS = 15000;
-
 const apiBase = () => {
   // A window has exactly one server — the one the shell spawned — so an override a
   // browser session left in localStorage must not redirect it.
@@ -84,31 +87,15 @@ const apiBase = () => {
  * mutating route. With no flag the renderer's requests are unchanged. */
 const desktopToken = () => window.__SKYHOOK_DESKTOP__?.token || null;
 
-async function api(method, path, body) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    const headers = {};
-    if (body) headers["Content-Type"] = "application/json";
-    const token = desktopToken();
-    if (token && method === "POST") headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(apiBase() + path, {
-      method, signal: ctrl.signal,
-      headers: Object.keys(headers).length ? headers : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
-    let data = {};
-    if (text) { try { data = JSON.parse(text); } catch { data = { error: text.slice(0, 200) }; } }
-    if (!res.ok) throw new Error(data.error || res.status + " " + res.statusText);
-    return data;
-  } catch (err) {
-    if (err.name === "AbortError") throw new Error("Request timed out (15s)");
-    throw err;
-  } finally { clearTimeout(t); }
-}
-const get  = (p)    => api("GET", p);
-const post = (p, b) => api("POST", p, b || {});
+/* `request()` owns the ceiling and the message; this wrapper owns the two things the
+ * browser knows and a module cannot: where the server is, and the desktop token.
+ * The fourth argument is a per-request ceiling — `post(path, body, MODEL_LOAD_TIMEOUT_MS)`
+ * is how the model load outlives the 15 s everything else gets (#70). */
+const api = (method, path, body, timeoutMs) =>
+  request({ method, url: apiBase() + path, body, token: desktopToken(), timeoutMs });
+
+const get  = (p)          => api("GET", p);
+const post = (p, b, t)    => api("POST", p, b || {}, t);
 
 function fmtAgo(iso) {
   if (!iso) return "—";
@@ -1061,7 +1048,10 @@ async function loadSelectedModel() {
   const btn = $("#loadModelBtn");
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin-pulse" aria-hidden="true"></span><span>Loading…</span>'; }
   try {
-    const res = await post("/api/tagging/models/load", { model, provider: provider || undefined });
+    // A load answers only when the model is in memory, so it gets the server's own
+    // ceiling instead of the 15 s every other route uses (#70).
+    const res = await post("/api/tagging/models/load",
+      { model, provider: provider || undefined }, MODEL_LOAD_TIMEOUT_MS);
     toast("Model ready: " + model + (res.alreadyLoaded ? " (was already loaded)." : " (loaded in " + (res.loadTimeSeconds ?? "?") + "s)."), "ok");
     await renderTaggingTasks();
     return true;
