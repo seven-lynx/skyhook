@@ -61,6 +61,10 @@ once the desktop track ships — a signed installer.
   opening, leaving and returning no longer leaves the box ticking over a
   scheduler that never heard it, and loading `/#/settings` directly now arms it.
   The persisted choice is restored on load rather than on a Settings visit.
+- `storage test --table T` checks the table it names. The flag was advertised by `help storage` and
+  did nothing — the probe always used `schema.table` — so a candidate table could not be tried before
+  `skyhook connect` moved the mapping onto it. The verdict now follows the table that was probed, and
+  `schema.table` stays the write target, so a pass can never be read as a verdict on another table.
 
 ## [0.5.1]
 

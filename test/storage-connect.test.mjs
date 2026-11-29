@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import Database from "better-sqlite3";
 import {
   CANONICAL_FIELDS, inspectStorage, suggestMapping, validateMapping,
 } from "../src/adapters/storage/index.js";
@@ -463,6 +464,76 @@ test("storage test runs offline and says the stage provider has nothing to verif
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /JSONL/);
   assert.match(res.stdout, /unverified/);
+});
+
+/**
+ * A temp project with a real SQLite table and a `schema.json`, so `storage test` meets an actual
+ * column list instead of a stub. The file is the user's database; nothing here is the repo's own.
+ */
+function sqliteProject(name, statements, schema) {
+  const dir = join(tmp, name);
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(join(dir, "links.db"));
+  for (const sql of statements) db.exec(sql);
+  db.close();
+  writeFileSync(join(dir, "skyhook.config.json"), JSON.stringify({
+    storage: { provider: "sqlite", dbFile: "links.db", schemaFile: "schema.json" },
+  }));
+  writeFileSync(join(dir, "schema.json"), JSON.stringify(schema));
+  return dir;
+}
+
+function runStorageTest(dir, ...args) {
+  return spawnSync(
+    process.execPath,
+    [join(root, "bin", "skyhook.js"), "storage", "test", ...args],
+    { cwd: dir, encoding: "utf8", timeout: 60_000 },
+  );
+}
+
+test("storage test names a column the live table does not have", () => {
+  const dir = sqliteProject(
+    "cli-wrong-mapping",
+    ['CREATE TABLE "links" ("url" TEXT UNIQUE, "title" TEXT)'],
+    { table: "links", conflictKey: "url", columns: { url: "url", title: "title", og_image_url: "image_url" } },
+  );
+  const res = runStorageTest(dir);
+  assert.equal(res.status, 1, res.stdout);
+  assert.match(res.stderr, /columns the table does not have: image_url/);
+});
+
+test("storage test passes the mapping a real table accepts, and counts its rows", () => {
+  const dir = sqliteProject(
+    "cli-good-mapping",
+    [
+      'CREATE TABLE "links" ("url" TEXT UNIQUE, "title" TEXT)',
+      `INSERT INTO "links" ("url", "title") VALUES ('https://a.example/', 'A')`,
+    ],
+    { table: "links", conflictKey: "url", columns: { url: "url", title: "title" } },
+  );
+  const res = runStorageTest(dir);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /every mapped column exists in the table/);
+  assert.match(res.stdout, /\(1 rows\)/);
+});
+
+test("storage test --table checks the table it names, not schema.table", () => {
+  const dir = sqliteProject(
+    "cli-table-override",
+    [
+      'CREATE TABLE "links" ("url" TEXT UNIQUE, "title" TEXT)',
+      'CREATE TABLE "archive" ("url" TEXT UNIQUE, "title" TEXT, "image_url" TEXT)',
+    ],
+    { table: "links", conflictKey: "url", columns: { url: "url", title: "title", og_image_url: "image_url" } },
+  );
+  const wrong = runStorageTest(dir);
+  assert.equal(wrong.status, 1, "schema.table is the table the mapping is written for");
+
+  const res = runStorageTest(dir, "--table", "archive");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /table     archive/);
+  assert.match(res.stdout, /candidate archive/);
+  assert.match(res.stdout, /every mapped column exists in the table/);
 });
 
 

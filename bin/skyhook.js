@@ -751,7 +751,10 @@ async function cmdStorage(a) {
   const schema = loadSchema(storage.schemaFile);
 
   if (sub === "test") {
-    const probe = await inspectStorage(getConfig(), { table: schema?.table ?? null });
+    // `--table` names a *candidate*: probe a table before pointing schema.json at it. A candidate
+    // is read-only by construction — it travels to an inspector, never to an adapter factory.
+    const override = val(a, "--table", null);
+    const probe = await inspectStorage(getConfig(), { table: override ?? schema?.table ?? null });
     console.log(`\nStorage test — ${storage.provider || "stage"}`);
     if (probe.target) console.log(`  target    ${probe.target}`);
     if (!probe.ok) {
@@ -768,8 +771,14 @@ async function cmdStorage(a) {
       return;
     }
 
-    const verdict = validateMapping(schema, probe.tables);
+    // The verdict follows the table that was actually probed: `schema.table` stays the write
+    // target, so a candidate gets read against its own columns and an `ok` cannot be mistaken for
+    // a pass on the table a push will write to.
+    const verdict = validateMapping(override ? { ...schema, table: override } : schema, probe.tables);
     console.log(`  table     ${verdict.table}${probe.count != null ? ` (${probe.count.toLocaleString()} rows)` : ""}`);
+    if (override && override !== schema.table) {
+      console.log(`  candidate ${override} — schema.json writes to "${schema.table}"`);
+    }
     console.log(`  mapping   ${Object.keys(schema.columns).length} canonical field(s) → ${new Set(Object.values(schema.columns)).size} column(s)`);
 
     if (probe.tables && !probe.tables[verdict.table]) {
