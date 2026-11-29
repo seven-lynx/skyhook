@@ -42,7 +42,10 @@ discover ──▶ enrich ──▶ stage ──▶ curate ──▶ tag ──�
   sites, launched on demand and torn down after each run.
 - **Desktop app** — optional: a Tauri window around the same server, with a bundled
   Node runtime, a tray menu, the scheduler while it runs, and signed in-place
-  updates. Everything above works without it. See [desktop.md](docs/desktop.md).
+  updates. Authenticode signing is **applied for** — free, through
+  [SignPath Foundation](https://signpath.org/) — so until it lands Windows asks you to
+  confirm once (*More info* → *Run anyway*). Everything above works without it. See
+  [desktop.md](docs/desktop.md).
 
 ## Quick start
 

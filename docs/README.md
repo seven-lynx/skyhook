@@ -65,6 +65,7 @@ same commit, or neither does; `check_plans.py` rule `W15` warns while they disag
 |---|---|
 | `README.md` | what the project is, the command table, the feature list, the Status paragraph |
 | `CHANGELOG.md` | release history, newest first — the README Status paragraph is rewritten from it each release |
+| `CODE_SIGNING.md` | which artifact is Authenticode-signed, how CI signs it, who approves — the policy the signing programme's review reads |
 | `.env.example` | every environment key `.env` may set, with empty values; `src/config.js` reads them |
 | `src/config.js` | `DEFAULTS` — the defaults every install starts from |
 | `config/categories.json` | the taxonomy: 8 pillars, 98 subcategories |
