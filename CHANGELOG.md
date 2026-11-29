@@ -65,6 +65,11 @@ once the desktop track ships — a signed installer.
   did nothing — the probe always used `schema.table` — so a candidate table could not be tried before
   `skyhook connect` moved the mapping onto it. The verdict now follows the table that was probed, and
   `schema.table` stays the write target, so a pass can never be read as a verdict on another table.
+- `push --dry-run` stops calling every staged row new on the default provider. The stage adapter
+  appends to the very JSONL the measurement would be taken against, so it never had an answer to
+  give: it now says it cannot compare, instead of reporting `0 already present` and a new count
+  nothing checks. The staged/held split is reported only by an adapter that can point at a table,
+  and a dry run over an empty set says so rather than printing an empty note.
 
 ## [0.5.1]
 

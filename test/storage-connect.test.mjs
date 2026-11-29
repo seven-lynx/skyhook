@@ -252,7 +252,7 @@ test("the guards refuse a committable .env and the template schema.json", () => 
   assert.equal(resolveSchemaTarget(plain), join(plain, "config", "schema.json"));
 });
 
-test("push --dry-run measures the set and leaves the staged file byte-identical", async () => {
+test("push --dry-run on the stage provider says it cannot compare instead of calling every row new", async () => {
   const cfg = getConfig();
   const before = { stagedDir: cfg.stagedDir, provider: cfg.storage.provider };
   cfg.stagedDir = join(root, ".tmp-connect-push");
@@ -265,12 +265,73 @@ test("push --dry-run measures the set and leaves the staged file byte-identical"
     const r = await pushStagedToStorage({ dryRun: true });
     assert.equal(r.dryRun, true);
     assert.equal(r.total, 1);
-    assert.equal(r.present, 0, "the stage adapter knows of nothing already stored");
+    assert.equal(r.present, null, "the stage adapter cannot answer, so it must not answer 0");
+    assert.equal(r.new, null, "and no count is invented from the gap");
+    assert.match(r.note, /cannot report what is already stored/);
     assert.equal(readFileSync(file, "utf8"), bytes, "a dry run writes nothing");
   } finally {
     cfg.stagedDir = before.stagedDir;
     cfg.storage.provider = before.provider;
     rmSync(join(root, ".tmp-connect-push"), { recursive: true, force: true });
+  }
+});
+
+test("push --dry-run with nothing staged explains the empty set, and a real push stays a no-op", async () => {
+  const cfg = getConfig();
+  const before = { stagedDir: cfg.stagedDir, provider: cfg.storage.provider };
+  cfg.stagedDir = join(tmp, "nothing-staged", "staged");
+  cfg.storage.provider = "stage";
+  rmSync(join(tmp, "nothing-staged"), { recursive: true, force: true });
+  try {
+    const r = await pushStagedToStorage({ dryRun: true });
+    assert.equal(r.total, 0);
+    assert.equal(r.present, null, "there is no set to measure, so no count is reported");
+    assert.match(r.note, /nothing staged to push/, "the CLI has a sentence to print");
+    assert.doesNotMatch(r.note, /undefined/);
+
+    const pushed = await pushStagedToStorage();
+    assert.equal(pushed.pushed, 0, "a real push of an empty set is still a no-op");
+  } finally {
+    cfg.stagedDir = before.stagedDir;
+    cfg.storage.provider = before.provider;
+    rmSync(join(tmp, "nothing-staged"), { recursive: true, force: true });
+  }
+});
+
+test("push --dry-run measures the set --source and --limit narrow, and leaves the JSONL byte-identical", async () => {
+  const cfg = getConfig();
+  const before = { stagedDir: cfg.stagedDir, provider: cfg.storage.provider };
+  cfg.stagedDir = join(tmp, "narrowed", "staged");
+  cfg.storage.provider = "stage";
+  rmSync(join(tmp, "narrowed"), { recursive: true, force: true });
+  writeStagedSource("s1", [
+    { url: "https://n.example/1", source: "s1" },
+    { url: "https://n.example/2", source: "s1" },
+    { url: "https://n.example/2", source: "s1" }, // a duplicate URL is merged away
+  ]);
+  writeStagedSource("s2", [{ url: "https://n.example/3", source: "s2" }]);
+  const files = ["s1.jsonl", "s2.jsonl"].map((f) => join(cfg.stagedDir, f));
+  const bytes = files.map((f) => readFileSync(f, "utf8"));
+  try {
+    const all = await pushStagedToStorage({ dryRun: true });
+    assert.equal(all.total, 3, "both sources, deduped by URL");
+
+    const one = await pushStagedToStorage({ dryRun: true, source: "s2" });
+    assert.equal(one.total, 1, "--source pushes one seeder's rows");
+    assert.equal(one.present, null, "the stage adapter still cannot compare them");
+
+    const capped = await pushStagedToStorage({ dryRun: true, source: "s1", limit: 1 });
+    assert.equal(capped.total, 1, "--limit caps after the dedupe, not before");
+
+    const none = await pushStagedToStorage({ dryRun: true, source: "nope" });
+    assert.equal(none.total, 0, "a source with no staged rows is an empty set, not an error");
+    assert.match(none.note, /nothing staged to push/);
+
+    assert.deepEqual(files.map((f) => readFileSync(f, "utf8")), bytes, "no dry run touched either file");
+  } finally {
+    cfg.stagedDir = before.stagedDir;
+    cfg.storage.provider = before.provider;
+    rmSync(join(tmp, "narrowed"), { recursive: true, force: true });
   }
 });
 
@@ -535,6 +596,56 @@ test("storage test --table checks the table it names, not schema.table", () => {
   assert.match(res.stdout, /candidate archive/);
   assert.match(res.stdout, /every mapped column exists in the table/);
 });
+
+test("the CLI's dry run names what the table already holds and writes neither side", () => {
+  const dir = sqliteProject(
+    "cli-push-dry-run",
+    [
+      'CREATE TABLE "links" ("url" TEXT UNIQUE, "title" TEXT)',
+      `INSERT INTO "links" ("url", "title") VALUES ('https://p.example/1', 'P1')`,
+      `INSERT INTO "links" ("url", "title") VALUES ('https://p.example/2', 'P2')`,
+    ],
+    { table: "links", conflictKey: "url", columns: { url: "url", title: "title" } },
+  );
+  const stagedFile = join(dir, ".skyhook", "staged", "s1.jsonl");
+  mkdirSync(dirname(stagedFile), { recursive: true });
+  const rows = ["https://p.example/1", "https://p.example/2", "https://p.example/3"]
+    .map((url) => JSON.stringify({ url, source: "s1", title: url }));
+  writeFileSync(stagedFile, rows.join("\n") + "\n", "utf8");
+  const bytes = readFileSync(stagedFile, "utf8");
+
+  const res = runPush(dir, "--dry-run");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /3 staged row\(s\)/);
+  assert.match(res.stdout, /1 new, 2 already present/, "the count is the table's own answer");
+  assert.match(res.stdout, /Nothing was written/);
+  assert.equal(readFileSync(stagedFile, "utf8"), bytes, "the staged JSONL is untouched");
+
+  const db = new Database(join(dir, "links.db"), { readonly: true });
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM "links"').get().n, 2, "and so is the table");
+  } finally {
+    db.close();
+  }
+});
+
+test("the CLI's dry run on an empty project prints a sentence, never undefined", () => {
+  const dir = join(tmp, "cli-push-empty");
+  mkdirSync(dir, { recursive: true });
+  const res = runPush(dir, "--dry-run");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /0 staged row\(s\)/);
+  assert.match(res.stdout, /nothing staged to push/);
+  assert.doesNotMatch(res.stdout, /undefined/);
+});
+
+function runPush(dir, ...args) {
+  return spawnSync(
+    process.execPath,
+    [join(root, "bin", "skyhook.js"), "push", ...args],
+    { cwd: dir, encoding: "utf8", timeout: 60_000 },
+  );
+}
 
 
 
