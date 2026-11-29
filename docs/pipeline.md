@@ -36,10 +36,11 @@ Add a `pipeline` block to `skyhook.config.json`:
 | `status` | Optional script that prints the pipeline status JSON shown in the GUI |
 | `jobs` | Optional `{ key: { label, command: [script, ...args], danger?, llm? } }` map surfaced in the GUI |
 
-> **Note:** `pull` and `upload` currently target **Supabase** (they use the
-> service-role client). Set `storage.url` + `storage.serviceRoleKey` (or the
-> `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` env vars) first. The `tag` worker only
-> needs the local `offlineDb` and a configured `tagging` provider.
+> **Note:** `pull` and `upload` currently target **Supabase** (they use the service-role
+> client). Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in `.env` first — in Skyhook's
+> config file that pair is `storage.url` / `storage.serviceRoleKey`, but the credential
+> belongs in `.env`. The `tag` worker only needs the local `offlineDb` and a configured
+> `tagging` provider.
 
 ### Run order, and the two commands that look interchangeable but are not
 

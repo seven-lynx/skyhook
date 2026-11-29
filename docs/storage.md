@@ -12,7 +12,7 @@ in `skyhook.config.json` → `storage.provider`.
 |---|---|---|
 | `stage` (default) | nothing | offline JSONL staging (air-gapped / test runs) |
 | `sqlite` | nothing (local) | fully self-contained local database |
-| `supabase` | `url` + `serviceRoleKey` | hosted Postgres via Supabase |
+| `supabase` | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | hosted Postgres via Supabase |
 | `postgres` | `connectionString` (or `POSTGRES_URL` / `DATABASE_URL` / `PG*` env) | direct Postgres connection |
 
 `skyhook init --provider` and `skyhook connect` offer exactly the providers an install ships, and the

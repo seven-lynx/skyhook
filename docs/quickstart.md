@@ -47,21 +47,31 @@ node bin/skyhook.js connect   # wizard: provider → credential → table → co
 prints the verdict again at any time, without writing. What follows is the same thing by hand.
 
 Create a `skyhook.config.json` at the repo root to pick a storage provider (the
-file is gitignored, so a fresh clone starts without one). See
-[docs/storage.md](storage.md) for the full mapping. Example (Supabase):
+file is gitignored in Skyhook's own checkout, so a fresh clone starts without one;
+your project may track its own). See [docs/storage.md](storage.md) for the full
+mapping. Example (Supabase):
 
 ```json
 {
   "storage": {
     "provider": "supabase",
-    "url": "https://YOUR_PROJECT.supabase.co",
-    "serviceRoleKey": "sb_secret_...",
     "schemaFile": "config/schema.json"
   }
 }
 ```
 
-Or set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in `.env` (they override config).
+The credential goes in `.env`, never in the config file — a config the project tracks is
+one `git add` from publishing the key. Supply the pair there instead:
+
+```ini
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
+```
+
+`skyhook connect` writes those two lines for you. A value you write into
+`skyhook.config.json` wins over `.env` (the env pair is the fallback), so keeping the key
+out of the file is what makes the fallback the one that gets used.
+
 `.env.example` lists every key that file may set — copy it and fill in only what you
 need; the values in it are empty on purpose, and a test fails if one is not.
 
