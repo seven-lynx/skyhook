@@ -55,7 +55,7 @@ Three rules it enforces, so a wizard cannot create the problem it is meant to re
 
 ```bash
 node bin/skyhook.js storage        # provider, target host, table, mapped columns
-node bin/skyhook.js storage test   # probe + a verdict per mapped column + row count
+node bin/skyhook.js storage test   # probe + one mapping verdict, missing columns named, row count
 ```
 
 `storage test` is read-only. It asks the provider what it can see, checks every mapped column and
