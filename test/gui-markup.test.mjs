@@ -104,6 +104,23 @@ test("the hidden block keeps the id the status bar writes to", async (t) => {
   });
 });
 
+/** Every `<button ...>` tag in a source file, with the line it opens on. */
+function buttonTags(text) {
+  const out = [];
+  const re = /<button\b/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const end = text.indexOf(">", m.index);
+    if (end === -1) continue;
+    out.push({ line: text.slice(0, m.index).split("\n").length, tag: text.slice(m.index, end + 1) });
+  }
+  return out;
+}
+
+/** A tag with no attribute at all is prose — the navigator's comment writes `<button>` as a word. */
+const isMarkup = (tag) => /\b(class|type|data-|role|aria-|id=)/.test(tag);
+const untipped = (text) => buttonTags(text).filter((b) => isMarkup(b.tag) && !/\btitle=/.test(b.tag));
+
 test("the Settings select names the product, not the provider id", async (t) => {
   const settings = functionBody(app, "async function renderSettings() {");
   assert.ok(settings, "app.js has no `renderSettings()` body to read");
@@ -128,5 +145,32 @@ test("the Settings select names the product, not the provider id", async (t) => 
     assert.match(settings, /platforms\[0\]\.id/, "the hint does not compare against the shipped order");
     assert.match(settings, /Pinned in the runtime settings/, "the hint never says the word");
     assert.match(settings, /pinnedNote\s*\+/, "the hint is computed but never rendered");
+  });
+});
+
+test("every button can say what it does on hover", async (t) => {
+  await t.test("the markup has buttons, so a passing scan means something", () => {
+    assert.ok(buttonTags(html).length >= 20, "fewer buttons than expected in index.html");
+  });
+
+  await t.test("no static button is untipped", () => {
+    const missing = untipped(html);
+    assert.equal(missing.length, 0, "untipped: " + missing.map((b) => "index.html:" + b.line).join(", "));
+  });
+
+  await t.test("a stripped title is caught", () => {
+    const stripped = html.replace(/(id="refreshBtn"[\s\S]{0,160}?)\s*title="[^"]*"/, "$1");
+    assert.notEqual(stripped, html, "the title was not there to strip");
+    assert.equal(untipped(stripped).length, 1);
+  });
+
+  await t.test("no generated button is untipped", () => {
+    const missing = untipped(app);
+    assert.equal(missing.length, 0, "untipped: " + missing.map((b) => "app.js:" + b.line).join(", "));
+  });
+
+  await t.test("mkBtn gives every modal button the title it was handed", () => {
+    assert.match(app, /function mkBtn\(label, cls, title\)/, "mkBtn takes no title");
+    assert.match(app, /b\.title = title \|\| label;/, "mkBtn never assigns it");
   });
 });

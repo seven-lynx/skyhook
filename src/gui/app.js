@@ -177,7 +177,7 @@ function toast(msg, kind) {
   el.innerHTML =
     '<svg class="ic" aria-hidden="true"><use href="#' + iconId + '"/></svg>' +
     '<div class="body"></div>' +
-    '<button class="close" type="button" aria-label="Dismiss">' +
+    '<button class="close" type="button" aria-label="Dismiss" title="Dismiss this message">' +
     '<svg class="ic" aria-hidden="true"><use href="#ic-x"/></svg>' +
     '</button>';
   el.querySelector(".body").textContent = msg;
@@ -454,9 +454,9 @@ function renderSeeders() {
           '<div class="sc-status ' + statusCls + '">' + esc(s.lastStatus || "never run") + '</div>' +
           '<div class="sc-result">' + esc(result || (s.lastError ? s.lastError : "—")) + '</div>' +
           '<div class="sc-actions">' +
-            '<button class="btn btn-sm" data-action="run" data-source="' + esc(s.source) + '"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg><span>Run</span></button>' +
-            '<button class="btn btn-sm" data-action="schedule" data-source="' + esc(s.source) + '">Schedule</button>' +
-            '<button class="btn btn-sm" data-action="toggle" data-source="' + esc(s.source) + '">' + (s.scheduled ? "Disable" : "Enable") + '</button>' +
+            '<button class="btn btn-sm" data-action="run" data-source="' + esc(s.source) + '" title="Run this seeder now"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg><span>Run</span></button>' +
+            '<button class="btn btn-sm" data-action="schedule" data-source="' + esc(s.source) + '" title="Edit this seeder\'s cadence">Schedule</button>' +
+            '<button class="btn btn-sm" data-action="toggle" data-source="' + esc(s.source) + '" title="' + (s.scheduled ? "Stop scheduling this seeder" : "Give this seeder a schedule again") + '">' + (s.scheduled ? "Disable" : "Enable") + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -683,7 +683,7 @@ function renderFilterChips() {
   if (!el) return;
   const chips = state.route.name === "seeders"
     ? FILTER_KEYS.filter(filterOn).map((k) =>
-        '<button type="button" class="filter-chip" data-clearfilter="' + k + '" aria-label="Remove the ' + k + ' filter">' +
+        '<button type="button" class="filter-chip" data-clearfilter="' + k + '" aria-label="Remove the ' + k + ' filter" title="Remove this filter">' +
           esc(k + ": " + chipValue(k, state.filters[k])) + '<span aria-hidden="true"> ×</span></button>')
     : [];
   el.innerHTML = chips.join("");
@@ -790,7 +790,7 @@ function renderDashboard() {
         '<a class="row-link" href="#/log/' + encodeURIComponent(s.source) + '" title="' + esc(s.script || "") + '">' + esc(s.source) + '</a>' +
         '<span class="muted">' + esc(s.cadence) + '</span>' +
         '<span class="muted">last ' + esc(fmtAgo(s.lastRunAt)) + '</span>' +
-        '<button class="icon-btn sm" data-action="run" data-source="' + esc(s.source) + '" aria-label="Run ' + esc(s.source) + '">' +
+        '<button class="icon-btn sm" data-action="run" data-source="' + esc(s.source) + '" aria-label="Run ' + esc(s.source) + '" title="Run now">' +
           '<svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>' +
         '</button>' +
       '</div>').join("");
@@ -854,7 +854,7 @@ async function renderPipeline() {
             (c.sub ? '<div class="pipe-sub">' + esc(c.sub) + '</div>' : "") +
             '<div class="pipe-actions">' +
               (Array.isArray(c.actions) ? c.actions : []).map((a) =>
-                '<button class="btn btn-sm ' + (a.danger ? "btn-danger" : "btn-primary") + '" data-pipe="' + esc(a.kind ?? a.id) + '" data-danger="' + (a.danger ? "1" : "0") + '">' +
+                '<button class="btn btn-sm ' + (a.danger ? "btn-danger" : "btn-primary") + '" data-pipe="' + esc(a.kind ?? a.id) + '" data-danger="' + (a.danger ? "1" : "0") + '" title="' + (a.danger ? "Start this job — it cannot be undone" : "Start this pipeline job") + '">' +
                   '<svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>' +
                   '<span>' + esc(a.label ?? a.id) + '</span>' +
                 '</button>').join("") +
@@ -1187,8 +1187,8 @@ async function renderCuration() {
                 '<span class="bytes">' + (f.bytes / 1024).toFixed(1) + ' KB</span>' +
               '</div>' +
               '<div class="actions">' +
-                '<button class="btn btn-sm" data-action="clear-discovery" data-source="' + esc(f.originalSource) + '">Clear discovery</button>' +
-                '<button class="btn btn-sm btn-danger" data-action="clear-staged" data-source="' + esc(f.originalSource) + '">Clear staged</button>' +
+                '<button class="btn btn-sm" data-action="clear-discovery" data-source="' + esc(f.originalSource) + '" title="Delete this source\'s discovery results">Clear discovery</button>' +
+                '<button class="btn btn-sm btn-danger" data-action="clear-staged" data-source="' + esc(f.originalSource) + '" title="Delete this source\'s staged rows">Clear staged</button>' +
               '</div>' +
             '</div>').join("") +
         '</div>'
@@ -1256,7 +1256,7 @@ async function renderSettings() {
         pinnedNote +
       '</div>' +
       '<h2 class="h-section">Remote control</h2>' +
-      '<p><button class="btn ' + ((s.node && s.node.allowRemote) ? "btn-danger" : "btn-primary") + '" id="toggleRemoteBtn" type="button" data-remote-on="' + ((s.node && s.node.allowRemote) ? "1" : "0") + '">' +
+      '<p><button class="btn ' + ((s.node && s.node.allowRemote) ? "btn-danger" : "btn-primary") + '" id="toggleRemoteBtn" type="button" data-remote-on="' + ((s.node && s.node.allowRemote) ? "1" : "0") + '" title="' + ((s.node && s.node.allowRemote) ? "Stop accepting remote control from a master" : "Let a master node control this one") + '">' +
         ((s.node && s.node.allowRemote) ? "Turn off remote control" : "Turn on remote control (worker)") +
       '</button></p>' +
       apiEndpoint +
@@ -1788,13 +1788,14 @@ function renderInspector() {
   if (s.lastError) facts.push(["Error", esc(s.lastError), "err"]);
 
   const actions = [
-    ["run", "Run", "ic-play"],
-    ["schedule", "Schedule", "ic-cog"],
-    ["toggle", s.scheduled ? "Disable" : "Enable", "ic-power"],
-    ["log", "Log", "ic-terminal"],
-    ["curation", "Curation", "ic-tag"],
-  ].map(([act, label, icon]) =>
-    '<button class="btn btn-sm" type="button" data-insp="' + act + '">' +
+    ["run", "Run", "ic-play", "Run this seeder now"],
+    ["schedule", "Schedule", "ic-cog", "Edit this seeder's cadence"],
+    ["toggle", s.scheduled ? "Disable" : "Enable", "ic-power",
+      s.scheduled ? "Stop scheduling this seeder" : "Give this seeder a schedule again"],
+    ["log", "Log", "ic-terminal", "Open this seeder's live log"],
+    ["curation", "Curation", "ic-tag", "Inspect and prune this seeder's collected rows"],
+  ].map(([act, label, icon, tip]) =>
+    '<button class="btn btn-sm" type="button" data-insp="' + act + '" title="' + esc(tip) + '">' +
       '<svg class="ic" aria-hidden="true"><use href="#' + icon + '"/></svg>' +
       "<span>" + esc(label) + "</span></button>").join("");
 
@@ -1904,7 +1905,7 @@ function renderLogTabs() {
     const run = running.get(src);
     const isActive = src === logPageState.active;
     const cls = ["log-tab", isActive && "active", run && "live"].filter(Boolean).join(" ");
-    return '<button class="' + cls + '" data-logtab="' + esc(src) + '" role="tab" aria-selected="' + (isActive ? "true" : "false") + '">' +
+    return '<button class="' + cls + '" data-logtab="' + esc(src) + '" role="tab" title="Show this log" aria-selected="' + (isActive ? "true" : "false") + '">' +
       '<span class="spin-pulse" aria-hidden="true"></span>' +
       '<span>' + esc(src) + '</span>' +
       (run ? '<span class="time">' + esc(fmtElapsed(run.elapsedMs)) + '</span>' : "") +
@@ -2063,11 +2064,14 @@ function openSchedule(source) {
 }
 
 
-function mkBtn(label, cls) {
+/* `title` is the third argument rather than a nicety: a modal's buttons are the only buttons the
+ * markup cannot tip, and a sheet of "Save" / "Cancel" is exactly where a hover costs nothing. */
+function mkBtn(label, cls, title) {
   const b = document.createElement("button");
   b.className = cls;
   b.type = "button";
   b.textContent = label;
+  b.title = title || label;
   return b;
 }
 
@@ -2732,6 +2736,7 @@ function renderPalette() {
     }
     html += '<button type="button" role="option" tabindex="-1" id="pal-opt-' + i + '"' +
       ' class="pal-item' + (i === paletteSel ? " sel" : "") + '"' +
+      ' title="' + esc(row.label + (row.hint ? " — " + row.hint : "")) + '"' +
       ' aria-selected="' + (i === paletteSel ? "true" : "false") + '" data-pal="' + i + '">' +
       '<span class="pal-label">' + esc(row.label) + "</span>" +
       (row.hint ? '<span class="pal-hint">' + esc(row.hint) + "</span>" : "") +
