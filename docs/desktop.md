@@ -48,6 +48,7 @@ folder you launched it from:
   .skyhook\logs\             run logs
   .skyhook\settings.json     runtime toggles written by the GUI
   updates.json               {"checkOnLaunch": true|false}
+  update.status.json         the last update attempt: phase, from, to, at, message
 ```
 
 *File → Open data folder* in the menu opens that directory in Explorer, and *Open latest log* opens
@@ -144,9 +145,14 @@ after the window is up, so a download never delays the dashboard.
 - **The toggle.** *Check for updates automatically* writes `updates.json` next to the data. Turn it
   off on an air-gapped box: no request is made, and *Check for updates now* stays available when you
   do want one.
-- **No update found** is not an error and is reported nowhere the window can see it — the check is
-  silent on launch. A failure is written to the app's stderr, which is only visible if you started
-  it from a console.
+- **Where it is written down.** Every step lands in `update.status.json` beside that file — one of
+  `checking`, `up-to-date`, `downloading`, `installing`, `failed`, with both versions, a timestamp
+  and the message. A release build has no console to print to, and Windows ends the app the moment
+  the installer starts, so `installing` is written *before* the hand-over: it is the line that proves
+  an update left, and the next launch's `up-to-date` is what proves it arrived.
+- **What the window says.** The launch check stays quiet — it leaves the file and nothing else.
+  *Check for updates now* answers in a small window of its own: up to date, the version it found, or
+  the error the channel gave. *Open data folder* opens the directory holding the record.
 
 Uninstalling does not delete `%APPDATA%\com.sevenlynx.skyhook`: staged results, logs and your
 config survive a reinstall. Delete that directory to start over.

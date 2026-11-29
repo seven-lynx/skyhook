@@ -10,6 +10,8 @@ once the desktop track ships — a signed installer.
 
 ## [Unreleased]
 
+## [0.6.0]
+
 ### Added
 
 - Ollama is started on demand. `tagging.ollama` (`autoStart`, `exePath`,
@@ -82,6 +84,12 @@ once the desktop track ships — a signed installer.
 
 ### Fixed
 
+- The updater says what it did. Every step — `checking`, `up-to-date`, `downloading`, `installing`,
+  `failed` — is written to `update.status.json` beside `updates.json` in the data folder, with both
+  versions, a timestamp and the message, and **Check for updates now** answers in a small window
+  instead of printing to a console a release build does not have. `installing` is written from the
+  exit hook, because on Windows the app is gone by the time the download call returns — which is
+  where an update that verified an installer and changed no version used to leave no trace at all.
 - A GUI model load is no longer aborted at 15 s. Every request shared one ceiling while the server
   allows a load 180 s (Ollama) or 120 s (LM Studio) and answers the load route only when the model is
   in memory — so the browser printed `Load failed: Request timed out (15s)` on a box whose model landed

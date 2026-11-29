@@ -197,17 +197,18 @@ test/                   # smoke tests (node --test)
 
 ## Status
 
-**v0.5.1** — a database is wired from the CLI instead of by hand: `skyhook connect`
-walks provider, credential, probe, table and mapping, reads the project without
-writing to it (PostgREST's OpenAPI document for Supabase, a read-only
-`information_schema`/`PRAGMA` handle for Postgres and SQLite) and suggests the
-mapping from the columns that actually exist. `skyhook storage` says what Skyhook
-is pointed at, `storage test` returns a read-only verdict on that mapping with the
-row count, and `push --dry-run` reports how many staged URLs are new before it
-writes. A credential belongs in `.env`, never `skyhook.config.json`. The desktop
-app's menu bar is grouped into *File*, *Run*, *Settings* and *Help* instead of one
-flat row of seven commands — *Open Settings…* is `Ctrl+,`, and *Help* carries
-*Documentation*, *Report an issue* and a native *About* dialog.
+**v0.6.0** — a local model is loaded when you ask for it and not before: `tagging.ollama`
+(`autoStart`, `exePath`, `startTimeoutMs`, `keepAlive`) brings `ollama serve` up when a
+user-started task finds it down, preloads the configured model, and **Eject** — or
+`tag --eject`, or `ejectAfterTask` — gives the memory back; the Pipeline tab shows a
+read-only status chip, and every **Tagging Gaps** card is a door that starts its own
+task. A running job reports an ETA from the seeder's last duration, on the row and in the
+status bar; `skyhook backup` copies both SQLite databases and the state JSON through
+SQLite's online backup API (`--keep`, `--include-staged`, `--dry-run`). Ollama is the
+default provider, `skyhook connect` is idempotent and takes `--extra` / `--no-extra` /
+`--conflict-key`, the console gains hover tips and an **Inspect** action, and the desktop
+menu now has sections. The updater writes every step to `update.status.json` and answers
+*Check for updates now* in a window of its own, so an update that does not land says why.
 
 **v0.5.0** — the desktop app ships: a Tauri/WebView2 window around the same server,
 a bundled Node 24 sidecar it supervises, and in-place updates — the app checks
