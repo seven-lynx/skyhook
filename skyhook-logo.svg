@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" fill="none">
+  <!--
+    Skyhook — the mark.
+
+    A hoist seen head-on: the cable, the ring it hangs from with a gap where the cable enters, and
+    the payload inside. Monoline at 7/96 so it survives a 22 px header slot, and drawn on nothing so
+    the same file works on the dark console, on a light splash, and in the installer.
+
+    Stroke is the ice brand token (#cfe3ef) and the payload the accent token (#6cb6ff): the two
+    colours the interface already uses for "the thing you act on".
+  -->
+  <g stroke="#cfe3ef" stroke-width="7" stroke-linecap="round">
+    <path d="M48 7V24" />
+    <path d="M59.3 28.2A30 30 0 1 1 36.7 28.2" />
+  </g>
+  <circle cx="48" cy="56" r="8" fill="#6cb6ff" />
+</svg>

@@ -17,6 +17,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import { loadConfig } from "../src/config.js";
+import { runEstimate } from "../src/engine/seeder-engine.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = join(root, `.tmp-api-${process.pid}`);
@@ -485,5 +486,68 @@ test("api: a boot with no config file says which directory it used", async () =>
   } finally {
     await new Promise((r) => server.close(r));
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+/* `/api/running` reports one estimate per job. What it must never do is report a number the box
+ * cannot back up: a seeder that has never run has no duration of its own, and a `runJob` — an LLM
+ * task or a pipeline verb — is not in a batch at all, so both answer null and the console draws a
+ * dash. `runPool`'s 30 s fallback still keeps the *batch* ETA alive from the first second. */
+test("a running job's estimate is only what the engine can prove", async (t) => {
+  await t.test("a seeder with a recorded duration counts down", () => {
+    assert.deepEqual(runEstimate(12_000, { expectedMs: 60_000, known: true }), {
+      expectedMs: 60_000, etaMs: 48_000,
+    });
+  });
+
+  await t.test("an overrun floors at zero instead of going negative", () => {
+    assert.deepEqual(runEstimate(90_000, { expectedMs: 60_000, known: true }), {
+      expectedMs: 60_000, etaMs: 0,
+    });
+  });
+
+  await t.test("a seeder with no history is not given the batch default", () => {
+    assert.deepEqual(runEstimate(5_000, { expectedMs: 30_000, known: false }), {
+      expectedMs: null, etaMs: null,
+    });
+  });
+
+  await t.test("a job outside any batch says nothing at all", () => {
+    assert.deepEqual(runEstimate(5_000, undefined), { expectedMs: null, etaMs: null });
+  });
+});
+
+
+
+/* A gap card opens a confirmation that names the task's own sentence in the operator's words, so
+ * the sentence has to reach the browser. Every shipped task carries one, and the six gap keys the
+ * cards are labelled with each map to a task — without that mapping the card would open nothing. */
+test("api: the task catalogue reaches the console with a description", async () => {
+  const { startServer } = await import("../src/interfaces/api-server.js");
+  const server = startServer(0);
+  try {
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const res = await fetch(`${base}/api/tagging/tasks`);
+    assert.equal(res.status, 200);
+    const { tasks } = await res.json();
+    assert.ok(Array.isArray(tasks) && tasks.length >= 14, "the shipped catalogue is short");
+
+    for (const t of tasks) {
+      assert.equal(typeof t.description, "string", `${t.key} carries no description`);
+      assert.ok(t.description.length > 20, `${t.key}'s description is a stub`);
+    }
+
+    const byGap = new Map(tasks.filter((t) => t.gap).map((t) => [t.gap, t.key]));
+    for (const gap of ["category", "subcategory", "tags", "contentType", "quality", "attributes"]) {
+      assert.ok(byGap.has(gap), `no task fills the ${gap} gap`);
+    }
+    assert.equal(byGap.get("category"), "fill-category");
+    assert.equal(byGap.get("contentType"), "fill-content-type");
+
+    const sparse = tasks.find((t) => t.key === "fill-tags-sparse");
+    assert.equal(sparse.minTags, 3, "the count the dialog asks for is the task's own");
+  } finally {
+    await new Promise((r) => server.close(r));
   }
 });

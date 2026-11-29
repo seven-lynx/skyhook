@@ -41,6 +41,14 @@ const GAP_LABELS = {
   quality: "Missing quality", attributes: "Missing attributes",
 };
 
+/* The ids are what the config, the API and the log speak; a person reads a product name. Kept in
+ * one map so the select, the toast and any later surface cannot disagree — and an unknown id is
+ * spelled out from itself rather than shown raw. */
+const PLATFORM_LABELS = { ollama: "Ollama", lmstudio: "LM Studio" };
+const platformLabel = (id) =>
+  PLATFORM_LABELS[id] ||
+  String(id).replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
 const EMPTY_FILTERS = { tier: "", sched: "", status: "", category: null, subcategory: null };
 
 const state = {
@@ -169,7 +177,7 @@ function toast(msg, kind) {
   el.innerHTML =
     '<svg class="ic" aria-hidden="true"><use href="#' + iconId + '"/></svg>' +
     '<div class="body"></div>' +
-    '<button class="close" type="button" aria-label="Dismiss">' +
+    '<button class="close" type="button" aria-label="Dismiss" title="Dismiss this message">' +
     '<svg class="ic" aria-hidden="true"><use href="#ic-x"/></svg>' +
     '</button>';
   el.querySelector(".body").textContent = msg;
@@ -298,6 +306,12 @@ function handleRouteChange() {
     closePalette();
   }
   if (!deepLink) state.route = r;
+  // A palette pick that had to change section arrives here, after the clear above has run.
+  if (pendingFocus) {
+    const next = pendingFocus;
+    pendingFocus = null;
+    setFocus(next);
+  }
   const route = state.route;
   $$(".surface").forEach((p) => p.classList.toggle("active", p.dataset.route === route.name));
   $$(".rail-item, .navlist-item, .bn-item").forEach((el) => el.classList.toggle("active", el.dataset.route === route.name));
@@ -416,6 +430,7 @@ function renderSeeders() {
       '<td class="' + statusCls + '">' + esc(result || (s.lastError ? s.lastError : s.lastStatus || "—")) + '</td>' +
       '<td class="muted">' + esc(fmtIn(s.nextRunAt)) + '</td>' +
       '<td class="col-actions">' +
+        '<button class="icon-btn sm" data-action="inspect" data-source="' + esc(s.source) + '" aria-label="Inspect ' + esc(s.source) + '" title="Show this seeder in the inspector"><svg class="ic" aria-hidden="true"><use href="#ic-info"/></svg></button>' +
         '<button class="icon-btn sm" data-action="run" data-source="' + esc(s.source) + '" aria-label="Run ' + esc(s.source) + '" title="Run now"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg></button>' +
         '<button class="icon-btn sm" data-action="schedule" data-source="' + esc(s.source) + '" aria-label="Edit schedule" title="Edit schedule"><svg class="ic" aria-hidden="true"><use href="#ic-cog"/></svg></button>' +
         '<button class="icon-btn sm" data-action="toggle" data-source="' + esc(s.source) + '" aria-label="Toggle schedule" title="' + (s.scheduled ? "Disable" : "Enable") + '"><svg class="ic" aria-hidden="true"><use href="#ic-power"/></svg></button>' +
@@ -446,9 +461,10 @@ function renderSeeders() {
           '<div class="sc-status ' + statusCls + '">' + esc(s.lastStatus || "never run") + '</div>' +
           '<div class="sc-result">' + esc(result || (s.lastError ? s.lastError : "—")) + '</div>' +
           '<div class="sc-actions">' +
-            '<button class="btn btn-sm" data-action="run" data-source="' + esc(s.source) + '"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg><span>Run</span></button>' +
-            '<button class="btn btn-sm" data-action="schedule" data-source="' + esc(s.source) + '">Schedule</button>' +
-            '<button class="btn btn-sm" data-action="toggle" data-source="' + esc(s.source) + '">' + (s.scheduled ? "Disable" : "Enable") + '</button>' +
+            '<button class="btn btn-sm" data-action="inspect" data-source="' + esc(s.source) + '" title="Show this seeder in the inspector">Inspect</button>' +
+            '<button class="btn btn-sm" data-action="run" data-source="' + esc(s.source) + '" title="Run this seeder now"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg><span>Run</span></button>' +
+            '<button class="btn btn-sm" data-action="schedule" data-source="' + esc(s.source) + '" title="Edit this seeder\'s cadence">Schedule</button>' +
+            '<button class="btn btn-sm" data-action="toggle" data-source="' + esc(s.source) + '" title="' + (s.scheduled ? "Stop scheduling this seeder" : "Give this seeder a schedule again") + '">' + (s.scheduled ? "Disable" : "Enable") + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -494,11 +510,16 @@ function llmLabel(source) {
 }
 function runRow(label, r, isHeartbeat) {
   const logHref = isHeartbeat ? "#/log/tagger" : "#/log/" + encodeURIComponent(r.source);
+  // The estimate is whatever the engine could prove (`/api/running`'s `etaMs`), and its absence
+  // is shown as its absence: a made-up number on a live run is worse than no number.
+  const eta = r.etaMs != null
+    ? ' <span class="muted" title="Estimated from this seeder\'s last run">· ETA ' + esc(fmtEta(r.etaMs)) + '</span>'
+    : "";
   let html =
     '<div class="due-row">' +
       '<span class="spin-pulse"></span>' +
       '<strong>' + esc(label) + '</strong>' +
-      '<span class="muted">' + (isHeartbeat ? "running" : esc(fmtElapsed(r.elapsedMs))) + '</span>' +
+      '<span class="muted">' + (isHeartbeat ? "running" : esc(fmtElapsed(r.elapsedMs))) + eta + '</span>' +
       '<a class="btn btn-sm" href="' + logHref + '">View log</a>';
   if (!isHeartbeat) {
     html +=
@@ -675,7 +696,7 @@ function renderFilterChips() {
   if (!el) return;
   const chips = state.route.name === "seeders"
     ? FILTER_KEYS.filter(filterOn).map((k) =>
-        '<button type="button" class="filter-chip" data-clearfilter="' + k + '" aria-label="Remove the ' + k + ' filter">' +
+        '<button type="button" class="filter-chip" data-clearfilter="' + k + '" aria-label="Remove the ' + k + ' filter" title="Remove this filter">' +
           esc(k + ": " + chipValue(k, state.filters[k])) + '<span aria-hidden="true"> ×</span></button>')
     : [];
   el.innerHTML = chips.join("");
@@ -782,7 +803,7 @@ function renderDashboard() {
         '<a class="row-link" href="#/log/' + encodeURIComponent(s.source) + '" title="' + esc(s.script || "") + '">' + esc(s.source) + '</a>' +
         '<span class="muted">' + esc(s.cadence) + '</span>' +
         '<span class="muted">last ' + esc(fmtAgo(s.lastRunAt)) + '</span>' +
-        '<button class="icon-btn sm" data-action="run" data-source="' + esc(s.source) + '" aria-label="Run ' + esc(s.source) + '">' +
+        '<button class="icon-btn sm" data-action="run" data-source="' + esc(s.source) + '" aria-label="Run ' + esc(s.source) + '" title="Run now">' +
           '<svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>' +
         '</button>' +
       '</div>').join("");
@@ -819,7 +840,13 @@ function gapCards(g) {
   const order = ["category", "subcategory", "tags", "contentType", "quality", "attributes"];
   return order.map((k) => {
     const n = (g.missing && g.missing[k]) ?? 0;
-    return '<div class="stat" style="cursor: default;"><span class="stat-num">' + Number(n).toLocaleString() + '</span><span class="stat-label">' + GAP_LABELS[k] + '</span></div>';
+    const zero = !Number(n);
+    // A card is the door to the task that closes the gap: a count with no verb is a fact nobody
+    // can act on. A zero card is disabled rather than hidden, so the row keeps its shape.
+    return '<button class="stat" type="button" data-gap="' + k + '"' + (zero ? " disabled" : "") +
+      ' title="' + (zero ? "Nothing missing here" : esc("Ask the LLM to fix this — you confirm the task and the model first")) + '">' +
+      '<span class="stat-num">' + Number(n).toLocaleString() + '</span>' +
+      '<span class="stat-label">' + GAP_LABELS[k] + '</span></button>';
   }).join("");
 }
 
@@ -846,7 +873,7 @@ async function renderPipeline() {
             (c.sub ? '<div class="pipe-sub">' + esc(c.sub) + '</div>' : "") +
             '<div class="pipe-actions">' +
               (Array.isArray(c.actions) ? c.actions : []).map((a) =>
-                '<button class="btn btn-sm ' + (a.danger ? "btn-danger" : "btn-primary") + '" data-pipe="' + esc(a.kind ?? a.id) + '" data-danger="' + (a.danger ? "1" : "0") + '">' +
+                '<button class="btn btn-sm ' + (a.danger ? "btn-danger" : "btn-primary") + '" data-pipe="' + esc(a.kind ?? a.id) + '" data-danger="' + (a.danger ? "1" : "0") + '" title="' + (a.danger ? "Start this job — it cannot be undone" : "Start this pipeline job") + '">' +
                   '<svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>' +
                   '<span>' + esc(a.label ?? a.id) + '</span>' +
                 '</button>').join("") +
@@ -1098,6 +1125,20 @@ async function ejectModel() {
   }
 }
 
+/* One request path for a targeted pass, shared by the toolbar and a gap card so the two cannot
+ * drift. A named model may need loading, and the server does that inside this request (which
+ * answers on the model-load ceiling, not the 15 s every other route gets — #70). */
+async function startTaggingTask({ task, model, provider, minTags }) {
+  const body = { task };
+  if (model) body.model = model;
+  if (provider) body.provider = provider;
+  if (minTags != null) body.minTags = minTags;
+  const res = await post("/api/tagging/run", body, model ? MODEL_LOAD_TIMEOUT_MS : undefined);
+  toast("Started " + res.task + ".", "ok");
+  navigate("#/log/" + encodeURIComponent(res.job));
+  return res;
+}
+
 async function runTask() {
   const taskSel = $("#tagTask");
   const task = taskSel && taskSel.value;
@@ -1110,18 +1151,62 @@ async function runTask() {
     const loaded = await loadSelectedModel();
     if (!loaded) return;
   }
-  const body = { task };
-  if (model) body.model = model;
-  if (provider) body.provider = provider;
+  let minTags;
   if (t && t.minTags != null) {
     const n = parseInt(($("#tagMinTags") && $("#tagMinTags").value) || "", 10);
-    if (Number.isFinite(n) && n > 0) body.minTags = n;
+    if (Number.isFinite(n) && n > 0) minTags = n;
   }
-  try {
-    const res = await post("/api/tagging/run", body);
-    toast("Started " + res.task + ".", "ok");
-    navigate("#/log/" + encodeURIComponent(res.job));
-  } catch (err) { toast(err.message, "err"); }
+  try { await startTaggingTask({ task, model, provider, minTags }); }
+  catch (err) { toast(err.message, "err"); }
+}
+
+/* A gap card's confirmation: what the task asks the model to do, how many rows are waiting, which
+ * model, and the count when the task takes one. The model list is the toolbar's own options, so
+ * the two surfaces cannot offer different models, and the confirm says what it will start. */
+async function openGapTask(gap) {
+  const n = (state.taggingGaps && state.taggingGaps.missing && state.taggingGaps.missing[gap]) ?? 0;
+  if (!state.tagTasks.length) await renderTaggingTasks();
+  const task = state.tagTasks.find((t) => t.gap === gap);
+  if (!task) { toast("No task fills " + (GAP_LABELS[gap] || gap) + ".", "err"); return; }
+  openModal((modal) => {
+    const body = document.createElement("div");
+    body.innerHTML =
+      '<p>' + esc(GAP_LABELS[gap] || gap) + ': <strong>' + Number(n).toLocaleString() + '</strong>' +
+        (n === 1 ? " row" : " rows") + ' waiting.</p>' +
+      '<p class="muted">' + esc(task.description || 'Run the "' + task.label + '" task with the model you pick.') + '</p>' +
+      '<div class="field"><label for="gapModel">Model</label><select id="gapModel"></select></div>' +
+      (task.minTags != null
+        ? '<div class="field"><label for="gapMinTags">Min tags</label>' +
+          '<input id="gapMinTags" type="number" min="1" step="1" value="' + task.minTags + '" /></div>'
+        : "");
+    const source = $("#tagModel");
+    const sel = body.querySelector("#gapModel");
+    sel.innerHTML = source ? source.innerHTML : '<option value="">Configured model</option>';
+    if (source && source.value) sel.value = source.value;
+    const cancel = mkBtn("Cancel", "btn", "Close without starting anything");
+    const confirmBtn = mkBtn("Run task", "btn-primary", "Start " + task.label);
+    cancel.addEventListener("click", closeModal);
+    confirmBtn.addEventListener("click", async () => {
+      const chosen = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+      const model = chosen && chosen.value ? chosen.value : null;
+      const provider = model && chosen ? (chosen.dataset.provider || null) : null;
+      let minTags;
+      const mt = body.querySelector("#gapMinTags");
+      if (mt) {
+        const v = parseInt(mt.value, 10);
+        if (Number.isFinite(v) && v > 0) minTags = v;
+      }
+      confirmBtn.disabled = true;
+      try {
+        await startTaggingTask({ task: task.key, model, provider, minTags });
+        closeModal();
+      } catch (err) {
+        toast(err.message, "err");
+        confirmBtn.disabled = false;
+      }
+    });
+    modalShell(modal, { title: "Confirm — " + task.label, body, actions: [cancel, confirmBtn] });
+  });
 }
 
 async function renderTimer() {
@@ -1179,8 +1264,8 @@ async function renderCuration() {
                 '<span class="bytes">' + (f.bytes / 1024).toFixed(1) + ' KB</span>' +
               '</div>' +
               '<div class="actions">' +
-                '<button class="btn btn-sm" data-action="clear-discovery" data-source="' + esc(f.originalSource) + '">Clear discovery</button>' +
-                '<button class="btn btn-sm btn-danger" data-action="clear-staged" data-source="' + esc(f.originalSource) + '">Clear staged</button>' +
+                '<button class="btn btn-sm" data-action="clear-discovery" data-source="' + esc(f.originalSource) + '" title="Delete this source\'s discovery results">Clear discovery</button>' +
+                '<button class="btn btn-sm btn-danger" data-action="clear-staged" data-source="' + esc(f.originalSource) + '" title="Delete this source\'s staged rows">Clear staged</button>' +
               '</div>' +
             '</div>').join("") +
         '</div>'
@@ -1220,6 +1305,14 @@ async function renderSettings() {
           '<input id="apiBase" type="text" value="' + esc(state.apiBase) + '" placeholder="' + esc(window.location.origin) + '" />' +
           '<span class="hint">If you are running the GUI on a different host from the API, set the full URL here.</span>' +
         '</div>';
+    // A pinned platform outranks the shipped order, and a select cannot say so: on a fresh install
+    // the first provider is the one every LLM task would use.
+    const platforms = (s.tagging && Array.isArray(s.tagging.platforms)) ? s.tagging.platforms : [];
+    const activePlatform = (s.tagging && s.tagging.activePlatform) || "";
+    const pinnedNote = activePlatform && platforms.length && activePlatform !== platforms[0].id
+      ? '<span class="hint">Pinned in the runtime settings; the shipped default is ' +
+        esc(platformLabel(platforms[0].id)) + '.</span>'
+      : "";
     body.innerHTML =
       '<div class="grid grid-stats mb-4">' +
         '<div class="stat" style="cursor: default;"><span class="stat-num">' + esc((s.node && s.node.id) || "—") + '</span><span class="stat-label">node id</span></div>' +
@@ -1233,13 +1326,14 @@ async function renderSettings() {
       '<div class="field">' +
         '<label for="taggingPlatform">LLM platform</label>' +
         '<select id="taggingPlatform">' +
-          ((s.tagging && Array.isArray(s.tagging.platforms) ? s.tagging.platforms : [])
-            .map((p) => '<option value="' + esc(p.id) + '"' + (s.tagging && s.tagging.activePlatform === p.id ? " selected" : "") + '>' + esc(p.id) + ' (' + esc(p.baseUrl || "") + ')</option>').join("")) +
+          platforms
+            .map((p) => '<option value="' + esc(p.id) + '"' + (activePlatform === p.id ? " selected" : "") + '>' + esc(platformLabel(p.id)) + ' (' + esc(p.baseUrl || "") + ')</option>').join("") +
         '</select>' +
         '<span class="hint">Which platform Skyhook should probe for models and load models from.</span>' +
+        pinnedNote +
       '</div>' +
       '<h2 class="h-section">Remote control</h2>' +
-      '<p><button class="btn ' + ((s.node && s.node.allowRemote) ? "btn-danger" : "btn-primary") + '" id="toggleRemoteBtn" type="button" data-remote-on="' + ((s.node && s.node.allowRemote) ? "1" : "0") + '">' +
+      '<p><button class="btn ' + ((s.node && s.node.allowRemote) ? "btn-danger" : "btn-primary") + '" id="toggleRemoteBtn" type="button" data-remote-on="' + ((s.node && s.node.allowRemote) ? "1" : "0") + '" title="' + ((s.node && s.node.allowRemote) ? "Stop accepting remote control from a master" : "Let a master node control this one") + '">' +
         ((s.node && s.node.allowRemote) ? "Turn off remote control" : "Turn on remote control (worker)") +
       '</button></p>' +
       apiEndpoint +
@@ -1266,7 +1360,10 @@ async function renderSettings() {
         const id = platInput.value;
         try {
           await post("/api/settings", { taggingPlatform: id });
-          toast("Tagging platform set to " + id + ".", "ok");
+          toast("Tagging platform set to " + platformLabel(id) + ".", "ok");
+          // The panel is the only place that says "pinned", so it repaints from what the server
+          // now holds rather than from what the change handler assumed.
+          renderSettings();
         } catch (err) { toast("Save failed: " + err.message, "err"); }
       });
     }
@@ -1688,6 +1785,19 @@ function wireRowFocus() {
 
 const RUN_BARS = 20;
 
+/* A pick belongs to the section that offered it (`handleRouteChange` clears it on a change), and
+ * the palette can name a seeder from any section. So a palette pick off-section leaves the source
+ * here and lets the route change consume it, instead of setting it now and watching the change
+ * drop it a moment later. */
+let pendingFocus = null;
+
+/** Switch to Seeders and inspect `source`, whichever section the caller was on. */
+function inspectSource(source) {
+  pendingFocus = state.route.name === "seeders" ? null : source;
+  navigate("#/seeders");
+  if (!pendingFocus) setFocus(source);
+}
+
 function focusedSeeder() {
   return state.seeders.find((s) => s.source === state.focus) || null;
 }
@@ -1747,7 +1857,9 @@ function renderInspector() {
   if (!s) {
     body.innerHTML =
       '<p class="pane-empty">Nothing selected.</p>' +
-      '<p class="pane-note">Pick a seeder in the work surface to see its cadence, recent runs and actions.</p>';
+      '<p class="pane-note">Pick a seeder — a row in the Seeders table, <strong>Inspect</strong> on a card, ' +
+        'or <code>Inspect: &lt;source&gt;</code> in the palette (Ctrl/Cmd+K) — to see its cadence, ' +
+        'recent runs and actions.</p>';
     return;
   }
   // A run that finished since the fetch leaves the cached history one run short: refetch it.
@@ -1768,13 +1880,14 @@ function renderInspector() {
   if (s.lastError) facts.push(["Error", esc(s.lastError), "err"]);
 
   const actions = [
-    ["run", "Run", "ic-play"],
-    ["schedule", "Schedule", "ic-cog"],
-    ["toggle", s.scheduled ? "Disable" : "Enable", "ic-power"],
-    ["log", "Log", "ic-terminal"],
-    ["curation", "Curation", "ic-tag"],
-  ].map(([act, label, icon]) =>
-    '<button class="btn btn-sm" type="button" data-insp="' + act + '">' +
+    ["run", "Run", "ic-play", "Run this seeder now"],
+    ["schedule", "Schedule", "ic-cog", "Edit this seeder's cadence"],
+    ["toggle", s.scheduled ? "Disable" : "Enable", "ic-power",
+      s.scheduled ? "Stop scheduling this seeder" : "Give this seeder a schedule again"],
+    ["log", "Log", "ic-terminal", "Open this seeder's live log"],
+    ["curation", "Curation", "ic-tag", "Inspect and prune this seeder's collected rows"],
+  ].map(([act, label, icon, tip]) =>
+    '<button class="btn btn-sm" type="button" data-insp="' + act + '" title="' + esc(tip) + '">' +
       '<svg class="ic" aria-hidden="true"><use href="#' + icon + '"/></svg>' +
       "<span>" + esc(label) + "</span></button>").join("");
 
@@ -1884,7 +1997,7 @@ function renderLogTabs() {
     const run = running.get(src);
     const isActive = src === logPageState.active;
     const cls = ["log-tab", isActive && "active", run && "live"].filter(Boolean).join(" ");
-    return '<button class="' + cls + '" data-logtab="' + esc(src) + '" role="tab" aria-selected="' + (isActive ? "true" : "false") + '">' +
+    return '<button class="' + cls + '" data-logtab="' + esc(src) + '" role="tab" title="Show this log" aria-selected="' + (isActive ? "true" : "false") + '">' +
       '<span class="spin-pulse" aria-hidden="true"></span>' +
       '<span>' + esc(src) + '</span>' +
       (run ? '<span class="time">' + esc(fmtElapsed(run.elapsedMs)) + '</span>' : "") +
@@ -2043,11 +2156,14 @@ function openSchedule(source) {
 }
 
 
-function mkBtn(label, cls) {
+/* `title` is the third argument rather than a nicety: a modal's buttons are the only buttons the
+ * markup cannot tip, and a sheet of "Save" / "Cancel" is exactly where a hover costs nothing. */
+function mkBtn(label, cls, title) {
   const b = document.createElement("button");
   b.className = cls;
   b.type = "button";
   b.textContent = label;
+  b.title = title || label;
   return b;
 }
 
@@ -2245,6 +2361,31 @@ function renderStatus() {
     // fresh would be the lie, so it changes colour instead of ticking.
     syncEl.classList.toggle("stale", !state.lastRefreshAt || Date.now() - state.lastRefreshAt > 2 * POLL_IDLE_MS);
   }
+  renderStatusEta();
+}
+
+/* The bar's one moving number: what is running and when it is likely over. With jobs in parallel
+ * the batch ends at the last one, so the figure is the longest estimate, and a run with no history
+ * contributes nothing but a "no estimate" line in the tooltip. */
+function renderStatusEta() {
+  const item = $("#statusEta");
+  const sep = $("#statusEtaSep");
+  const runs = state.running || [];
+  if (!item) return;
+  const show = runs.length > 0;
+  item.hidden = !show;
+  if (sep) sep.hidden = !show;
+  if (!show) {
+    item.textContent = "";
+    item.removeAttribute("title");
+    return;
+  }
+  const known = runs.filter((r) => r.etaMs != null);
+  const longest = known.reduce((a, r) => Math.max(a, r.etaMs), 0);
+  item.textContent = runs.length + " running · ETA " + (known.length ? fmtEta(longest) : "—");
+  item.title = runs
+    .map((r) => r.source + " · " + fmtElapsed(r.elapsedMs) + (r.etaMs != null ? " · ETA " + fmtEta(r.etaMs) : " · no estimate"))
+    .join("\n");
 }
 
 
@@ -2348,6 +2489,7 @@ function bind() {
         const action = btn.dataset.action;
         const source = btn.dataset.source;
         if (action === "run") runSources([source]);
+        else if (action === "inspect") setFocus(source);
         else if (action === "schedule") openSchedule(source);
         else if (action === "toggle") toggleSchedule(source);
         return;
@@ -2393,6 +2535,16 @@ function bind() {
     const btn = e.target.closest("[data-stop-one]");
     if (btn) stopRuns(btn.dataset.stopOne);
   });
+
+  // Both hosts, because the gap cards are drawn on Pipeline and on Stats; the containers are
+  // static nodes, so one delegated listener each survives every repaint.
+  for (const sel of ["#taggingGaps", "#statsGaps"]) {
+    const el = $(sel);
+    if (el) el.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-gap]");
+      if (card && !card.disabled) openGapTask(card.dataset.gap);
+    });
+  }
 
   const pc = $("#pipelineCards");
   if (pc) pc.addEventListener("click", (e) => {
@@ -2677,6 +2829,8 @@ function paletteMatches(query) {
       // A display name is what the table shows, so it becomes the hint rather than a second label.
       const note = s.displayName && s.displayName !== s.source ? s.displayName : "";
       rows.push(
+        { group: "Seeders", label: "Inspect: " + s.source, hint: note || "show in the inspector",
+          run: () => inspectSource(s.source) },
         { group: "Seeders", label: "Log: " + s.source, hint: note || "open log",
           run: () => navigate("#/log/" + encodeURIComponent(s.source)) },
         { group: "Seeders", label: "Run: " + s.source, hint: note || "run now",
@@ -2712,6 +2866,7 @@ function renderPalette() {
     }
     html += '<button type="button" role="option" tabindex="-1" id="pal-opt-' + i + '"' +
       ' class="pal-item' + (i === paletteSel ? " sel" : "") + '"' +
+      ' title="' + esc(row.label + (row.hint ? " — " + row.hint : "")) + '"' +
       ' aria-selected="' + (i === paletteSel ? "true" : "false") + '" data-pal="' + i + '">' +
       '<span class="pal-label">' + esc(row.label) + "</span>" +
       (row.hint ? '<span class="pal-hint">' + esc(row.hint) + "</span>" : "") +
@@ -2842,6 +2997,11 @@ function applyDesktopChrome() {
 }
 
 async function init() {
+  // Which window this is, stated once and before the first render: the shell's title bar already
+  // carries the name and the icon, so the bar's own brand block steps aside (`styles.css`,
+  // `[data-shell="desktop"]`). The markup stays where it is — `#apiLabel` is written from here and
+  // from `renderStatus()`, and a browser tab still shows the block.
+  document.documentElement.dataset.shell = isDesktop() ? "desktop" : "browser";
   applyDesktopChrome();
   $("#apiLabel").textContent = "api: " + apiBase();
   bind();

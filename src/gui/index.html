@@ -74,15 +74,18 @@
         <!-- W7: the tablet sheet's door. Only visible while the inspector is a sheet (721-1180 px),
              where a pick is not the only reason to want it. -->
         <button id="inspSheetBtn" class="btn-ghost btn-sm insp-sheet-btn" type="button"
-                aria-controls="insp" aria-expanded="false" aria-label="Inspector">
+                aria-controls="insp" aria-expanded="false" aria-label="Inspector"
+                title="Inspector — the picked seeder's details">
           <svg class="ic" aria-hidden="true"><use href="#ic-info"/></svg>
           <span class="sr-only">Inspector</span>
         </button>
-        <button id="refreshBtn" class="btn-ghost btn-sm" type="button" aria-label="Refresh">
+        <button id="refreshBtn" class="btn-ghost btn-sm" type="button" aria-label="Refresh"
+                title="Re-read every panel from the server now">
           <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
           <span class="sr-only">Refresh</span>
         </button>
-        <button id="apiBaseBtn" class="btn-ghost btn-sm" type="button" aria-label="API endpoint">
+        <button id="apiBaseBtn" class="btn-ghost btn-sm" type="button" aria-label="API endpoint"
+                title="Where this page sends its requests">
           <svg class="ic" aria-hidden="true"><use href="#ic-cloud"/></svg>
           <span class="sr-only">API endpoint</span>
         </button>
@@ -151,14 +154,16 @@
         <div class="grid grid-stats" id="dashStats"></div>
 
         <div class="flex gap-2 mb-4" style="flex-wrap: wrap;">
-          <button id="runDueBtn" class="btn-primary" type="button">
+          <button id="runDueBtn" class="btn-primary" type="button"
+                  title="Run every seeder whose cadence says it is due">
             <svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>
             <span>Run due now</span>
           </button>
           <label class="checkbox" title="Ignore cadence and run all scheduled seeders">
             <input id="forceDue" type="checkbox" /> force
           </label>
-          <button id="emitTimerBtn" class="btn" type="button" data-pi-only>
+          <button id="emitTimerBtn" class="btn" type="button" data-pi-only
+                  title="Write the systemd timer unit for this Pi from the current cadences">
             <svg class="ic" aria-hidden="true"><use href="#ic-timer"/></svg>
             <span>Regenerate timer</span>
           </button>
@@ -179,13 +184,15 @@
       <section id="panel-seeders" class="surface" data-route="seeders" aria-label="Seeders">
         <div class="toolbar">
           <input id="filter" class="filter" type="search" placeholder="Filter source / name / category…" autocomplete="off" aria-label="Filter seeders" />
-          <button id="filterSheetBtn" class="btn btn-sm filter-sheet-btn" type="button" aria-label="More filters">
+          <button id="filterSheetBtn" class="btn btn-sm filter-sheet-btn" type="button" aria-label="More filters"
+                  title="Tier, schedule, status and category filters">
             <svg class="ic" aria-hidden="true"><use href="#ic-filter"/></svg>
             <span>More filters</span>
           </button>
           <div id="activeFilters" class="filter-chips" role="group" aria-label="Active filters"></div>
           <span class="toolbar-meta" id="countLabel" aria-live="polite"></span>
-          <button id="newSeederBtn" class="btn-primary btn-sm" type="button" style="margin-left: auto;">
+          <button id="newSeederBtn" class="btn-primary btn-sm" type="button" style="margin-left: auto;"
+                  title="Write a new seed script from a template">
             <svg class="ic" aria-hidden="true"><use href="#ic-plus"/></svg>
             <span>New seeder</span>
           </button>
@@ -197,15 +204,18 @@
             <span>Select all</span>
           </label>
           <span class="toolbar-meta" id="selectedCount"></span>
-          <button id="runSelectedBtn" class="btn btn-sm" type="button" disabled>
+          <button id="runSelectedBtn" class="btn btn-sm" type="button" disabled
+                  title="Run the seeders ticked below">
             <svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>
             <span>Run selected</span>
           </button>
-          <button id="bulkEnableBtn" class="btn btn-sm" type="button" disabled>
+          <button id="bulkEnableBtn" class="btn btn-sm" type="button" disabled
+                  title="Give the ticked seeders a schedule again">
             <svg class="ic" aria-hidden="true"><use href="#ic-check"/></svg>
             <span>Enable</span>
           </button>
-          <button id="bulkDisableBtn" class="btn btn-sm" type="button" disabled>
+          <button id="bulkDisableBtn" class="btn btn-sm" type="button" disabled
+                  title="Stop scheduling the ticked seeders — their runs stay">
             <svg class="ic" aria-hidden="true"><use href="#ic-minus"/></svg>
             <span>Disable</span>
           </button>
@@ -238,7 +248,8 @@
       <section id="panel-log" class="surface" data-route="log" aria-label="Seeder log">
         <div class="log-page">
           <div class="log-page-head">
-            <button id="logBackBtn" class="btn btn-sm" type="button" aria-label="Back to seeders">
+            <button id="logBackBtn" class="btn btn-sm" type="button" aria-label="Back to seeders"
+                    title="Back to the seeders table">
               <svg class="ic" aria-hidden="true"><use href="#ic-arrow-left"/></svg>
               <span>Back</span>
             </button>
@@ -246,15 +257,18 @@
               <div class="source" id="logSourceTitle">…</div>
               <div class="meta" id="logSourceMeta">…</div>
             </div>
-            <button id="logRunBtn" class="btn-primary btn-sm" type="button">
+            <button id="logRunBtn" class="btn-primary btn-sm" type="button"
+                    title="Run this seeder now">
               <svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>
               <span>Run</span>
             </button>
-            <button id="logStopBtn" class="btn-danger btn-sm" type="button" disabled>
+            <button id="logStopBtn" class="btn-danger btn-sm" type="button" disabled
+                    title="Stop this seeder's run">
               <svg class="ic" aria-hidden="true"><use href="#ic-stop"/></svg>
               <span>Stop</span>
             </button>
-            <button id="logScheduleBtn" class="btn btn-sm" type="button" aria-label="Edit schedule">
+            <button id="logScheduleBtn" class="btn btn-sm" type="button" aria-label="Edit schedule"
+                    title="Edit this seeder's cadence">
               <svg class="ic" aria-hidden="true"><use href="#ic-cog"/></svg>
               <span>Schedule</span>
             </button>
@@ -282,7 +296,8 @@
             <span class="metric-k">LLM</span>
             <span class="metric-v" id="llmStatusValue">—</span>
           </span>
-          <button id="loadModelBtn" class="btn" type="button" aria-label="Load selected model into memory">
+          <button id="loadModelBtn" class="btn" type="button" aria-label="Load selected model into memory"
+                  title="Load the selected model into memory before a task needs it">
             <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
             <span>Load model</span>
           </button>
@@ -294,7 +309,8 @@
             <label for="tagMinTags" class="muted" style="font-size: var(--text-sm);">Min tags</label>
             <input id="tagMinTags" type="number" min="1" step="1" value="3" style="width: 90px;" />
           </span>
-          <button id="runTaskBtn" class="btn-primary" type="button">
+          <button id="runTaskBtn" class="btn-primary" type="button"
+                  title="Run the selected task with the selected model">
             <svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg>
             <span>Run task</span>
           </button>
@@ -320,11 +336,13 @@
         <div class="toolbar">
           <input id="curateSource" class="filter" type="text" placeholder="Filter by source (slug)" aria-label="Source filter" />
           <input id="curateBefore" class="filter" type="date" aria-label="Before date" style="flex: 0 0 auto; padding-left: var(--space-3);" />
-          <button id="pruneBtn" class="btn-danger" type="button">
+          <button id="pruneBtn" class="btn-danger" type="button"
+                  title="Move staged rows older than the date to .skyhook/trash">
             <svg class="ic" aria-hidden="true"><use href="#ic-trash"/></svg>
             <span>Prune staged</span>
           </button>
-          <button id="curateRefreshBtn" class="btn" type="button" aria-label="Refresh">
+          <button id="curateRefreshBtn" class="btn" type="button" aria-label="Refresh"
+                  title="Re-read the staged and discovery counts">
             <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
             <span>Refresh</span>
           </button>
@@ -350,7 +368,8 @@
             <div class="mono" id="timerUnit" style="margin-top: var(--space-1);">…</div>
           </div>
           <div>
-            <button id="writeTimerBtn" class="btn-primary" type="button">
+            <button id="writeTimerBtn" class="btn-primary" type="button"
+                    title="Write the systemd timer unit for the fastest cadence">
               <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
               <span>Regenerate timer unit</span>
             </button>
@@ -407,6 +426,8 @@
       <span class="status-item"><b id="seederCountBadge">…</b> seeders</span>
       <span class="status-sep"></span>
       <span class="status-item" id="statusDue">0 due</span>
+      <span class="status-sep" id="statusEtaSep" hidden></span>
+      <span class="status-item" id="statusEta" hidden></span>
       <span class="status-sep"></span>
       <span class="status-item" id="statusNode">local</span>
       <span class="status-sep"></span>

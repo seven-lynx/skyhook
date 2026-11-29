@@ -35,6 +35,20 @@ once the desktop track ships — a signed installer.
   backup API so a run is safe while the tagger writes. `--keep N` prunes the oldest copies,
   `--include-staged` adds the staged JSONL, and `--dry-run` reports the set without creating it.
   It has no HTTP route and no GUI code: a `pipeline.jobs` entry is the button.
+- The console's **Tagging Gaps** cards are doors, not counters. A card with a number opens a
+  confirmation that names the task, the rows waiting, the task's own one-line description, the model
+  list and — only where the task takes one — the minimum tag count; confirming starts the same
+  `task:<key>` job the Pipeline toolbar starts. Every shipped task now carries that `description`
+  in `GET /api/tagging/tasks`.
+- An estimate per running job. `GET /api/running` entries carry `expectedMs` and `etaMs` from the
+  seeder's last recorded duration, the status bar gains a `2 running · ETA 3m 10s` segment with each
+  source in its tooltip, and every row of the dashboard's running list prints its own countdown. A
+  seeder that has never run, and a `task:*` or pipeline job, report no estimate and the console
+  draws `—` rather than a number nobody can keep.
+- The logo is drawn rather than rasterised: `skyhook-logo.svg` is the master — a hoist, the cable,
+  the ring it hangs from and the payload — and `logo-96.png`, the header derivative, keeps a
+  transparent background instead of a plate. The app icons keep the `--bg` plate, because a maskable
+  icon has to fill its safe zone and a taskbar tile on a light theme needs a ground.
 
 ### Changed
 
@@ -54,6 +68,17 @@ once the desktop track ships — a signed installer.
   `skyhook.config.json` and `.env` untouched (line endings included). The chosen table now reports
   its row count, and a missing `@supabase/supabase-js` is named before the first push rather than
   after it.
+- The desktop window shows one identity. Its title bar already carries the icon and the name, and the
+  command bar repeated both, so the console's brand block now steps aside when the shell hosts the
+  page. A browser tab renders exactly as before, and the API endpoint stays in the status bar.
+- Settings names the LLM platform. The picker printed the provider id, so a box pinned to LM Studio
+  read `lmstudio (http://127.0.0.1:1234/v1)` and looked like a stale label rather than a choice; it
+  now reads *Ollama* / *LM Studio* from one map, and a line under the select says when the active
+  platform was pinned in the runtime settings instead of being the shipped default.
+- Every button in the console carries a hover tip — the 19 in the markup that had an `aria-label`
+  and nothing visible on hover, and the ones the renderers build (seeder cards, the running and due
+  lists, pipeline verbs, curation, the inspector's actions, log tabs, palette rows, and every
+  modal button through `mkBtn`).
 
 ### Fixed
 
@@ -81,6 +106,11 @@ once the desktop track ships — a signed installer.
   and the adapters kept a third, so a fifth provider needed three edits and nothing failed when the
   copies disagreed — `init` could refuse a provider the wizard offered. The registry now reports the
   roster from the modules it ships (#66).
+- A seeder could be inspected and nothing said so. A click on a row's body picked it, but the row's
+  most clickable cell opened the log instead, the palette offered Log / Run / Schedule, and an empty
+  inspector said "Nothing selected" without saying how to change it. Each row and card now has an
+  **Inspect** action, the palette has `Inspect: <source>` from any section, both surfaces show a
+  pointer cursor, and the empty inspector names the three ways in.
 - The postgres adapter no longer creates its target table. Constructing it ran
   `CREATE TABLE IF NOT EXISTS`, so a typo in `schema.json` — or a `schemaFile` that did not resolve —
   left a junk table in a database Skyhook does not own, and the read-only inspector had to open a pool
