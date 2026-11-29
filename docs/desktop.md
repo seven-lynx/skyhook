@@ -55,6 +55,11 @@ folder you launched it from:
 the newest run log. Merge or copy a `skyhook.config.json` into that directory and restart the app to
 change static config — the same file, and the same defaults, as a command-line install.
 
+A pipeline card is a job, not in-page work: it spawns the app's own `bin/skyhook.js` from
+`%LOCALAPPDATA%\Skyhook\app`, so it reads and writes this same data directory and its output
+lands in `.skyhook\logs\<job>.log`. The dock tails that file, and **Copy** in the dock — or on
+the log page — puts the whole thing on the clipboard as text.
+
 ## The menu and the tray
 
 The window's menu bar is grouped by what each item is for. The tray icon carries a short list of
