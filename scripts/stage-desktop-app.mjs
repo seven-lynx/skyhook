@@ -3,10 +3,16 @@
  * stage-desktop-app.mjs — assemble the Node application an installed build runs.
  *
  * `desktop/server.js` is a twenty-line wrapper, but it imports `src/interfaces/app-session.js`
- * and that pulls in the whole server: `src/`, the shipped `config/` taxonomy and prompts,
- * and the runtime dependencies. The installer therefore ships the application, not two
- * scripts — a distinction D3's "~20 lines on top of app-session" hid, and the first
+ * and that pulls in the whole server: `bin/`, `src/`, the shipped `config/` taxonomy and
+ * prompts, and the runtime dependencies. The installer therefore ships the application, not
+ * two scripts — a distinction D3's "~20 lines on top of app-session" hid, and the first
  * installed build proved by dying on `ERR_MODULE_NOT_FOUND`.
+ *
+ * `bin/` earns its place the same way. Every built-in pipeline card spawns
+ * `<package>/bin/skyhook.js` (`src/interfaces/pipeline.js`, `PACKAGE_ROOT`), and the 0.6.0
+ * installer's tree did not carry it: *Retry failed URLs* answered with `MODULE_NOT_FOUND`
+ * in its own log and nothing else, because a job that cannot find its entry point writes no
+ * line of its own. The copy below is a list so a tree can be refused, not remembered.
  *
  * Three properties are deliberate:
  *
@@ -31,6 +37,16 @@ import { fileURLToPath } from "url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const APP_DIR = join(ROOT, "dist", "desktop", "app");
+
+/**
+ * The trees the installed app runs from — the repository's own layout, `bin/` included.
+ *
+ * `src/interfaces/pipeline.js` resolves every built-in pipeline job through `PACKAGE_ROOT`,
+ * which in an installed tree is the app directory itself, so leaving a tree out is not a
+ * smaller installer: it is a button that spawns a path nobody wrote.
+ */
+export const APP_TREES = ["bin", "desktop", "src", "config"];
+
 const SIDECAR_PIN = join(ROOT, "desktop", "sidecar.json");
 
 /** The pinned runtime, or a refusal that names what to run first. */
@@ -103,11 +119,19 @@ export function stageDesktopApp({ log = console.log } = {}) {
   mkdirSync(APP_DIR, { recursive: true });
 
   // The runtime tree, exactly as the repository lays it out.
-  for (const name of ["desktop", "src", "config"]) {
+  for (const name of APP_TREES) {
     cpSync(join(ROOT, name), join(APP_DIR, name), { recursive: true });
   }
   for (const name of ["package.json", "package-lock.json"]) {
     cpSync(join(ROOT, name), join(APP_DIR, name));
+  }
+
+  // A copied tree is not the same claim as a tree the job resolver can find its entry point
+  // in, so the copy is read back: `npm ci` failing is loud, and so is a button that cannot
+  // start. This is the one line between "staged" and "runs".
+  const cli = join(APP_DIR, "bin", "skyhook.js");
+  if (!existsSync(cli)) {
+    throw new Error(`staging left ${relative(ROOT, cli)} out of the app tree`);
   }
 
   // A marker the preflight can read back: which runtime staged this tree.
