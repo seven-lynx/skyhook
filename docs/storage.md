@@ -51,6 +51,12 @@ Three rules it enforces, so a wizard cannot create the problem it is meant to re
 - **It never runs DDL.** A table the credential cannot see is an error naming the visible ones; a
   missing table in `storage test` prints the `create table` it would need.
 
+No adapter creates its table either, except SQLite, whose file Skyhook owns. Against Postgres or
+Supabase a missing table is the driver's own error at the first write, so a typo in `schema.json` — or
+a `schemaFile` that does not resolve — cannot leave a junk table in a database Skyhook does not own.
+`storage test` is the read-only way to find out before the rows are staged, and it prints the
+`create table` that fixes a missing one.
+
 ## Verifying a connection
 
 ```bash
