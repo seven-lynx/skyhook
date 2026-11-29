@@ -36,13 +36,16 @@ function ruleBody(sheet, selector) {
   return close === -1 ? null : sheet.slice(open + 1, close);
 }
 
-/** The `init()` body — the one place the window's kind has to be known before anything renders. */
-function initBody(source) {
-  const start = source.indexOf("async function init() {");
+/** The body of one function, from its signature to the first closing brace at column 0. */
+function functionBody(source, signature) {
+  const start = source.indexOf(signature);
   if (start === -1) return null;
   const end = source.indexOf("\n}", start);
   return end === -1 ? null : source.slice(start, end);
 }
+
+/** The `init()` body — the one place the window's kind has to be known before anything renders. */
+const initBody = (source) => functionBody(source, "async function init() {");
 
 test("the desktop shell hides the in-app brand and a browser keeps it", async (t) => {
   await t.test("the rule exists and is a display rule", () => {
@@ -98,5 +101,32 @@ test("the hidden block keeps the id the status bar writes to", async (t) => {
   await t.test("nothing removes the block from the DOM", () => {
     assert.doesNotMatch(app, /\.brand["']?\)?\.remove\(\)/, "applyDesktopChrome must not remove it");
     assert.doesNotMatch(html, /<a[^>]*class="brand"[^>]*hidden/, "the block must stay in the markup");
+  });
+});
+
+test("the Settings select names the product, not the provider id", async (t) => {
+  const settings = functionBody(app, "async function renderSettings() {");
+  assert.ok(settings, "app.js has no `renderSettings()` body to read");
+
+  await t.test("both shipped providers have a name", () => {
+    assert.match(app, /const PLATFORM_LABELS = \{[^}]*ollama: "Ollama"/, "ollama lost its label");
+    assert.match(app, /const PLATFORM_LABELS = \{[^}]*lmstudio: "LM Studio"/, "lmstudio lost its label");
+  });
+
+  await t.test("the option text goes through the label", () => {
+    assert.match(settings, /esc\(platformLabel\(p\.id\)\)/, "the option prints the raw id again");
+    assert.doesNotMatch(settings, /esc\(p\.id\)\s*\+\s*' \('/, "an option is labelled with the id");
+  });
+
+  await t.test("the label map is what the case above depends on", () => {
+    const without = app.replace(/const PLATFORM_LABELS = \{[^}]*\};/, "");
+    assert.notEqual(without, app, "the map was not there to strip");
+    assert.doesNotMatch(without, /const PLATFORM_LABELS/);
+  });
+
+  await t.test("a pinned platform is named against the shipped default", () => {
+    assert.match(settings, /platforms\[0\]\.id/, "the hint does not compare against the shipped order");
+    assert.match(settings, /Pinned in the runtime settings/, "the hint never says the word");
+    assert.match(settings, /pinnedNote\s*\+/, "the hint is computed but never rendered");
   });
 });

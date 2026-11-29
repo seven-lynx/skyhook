@@ -41,6 +41,14 @@ const GAP_LABELS = {
   quality: "Missing quality", attributes: "Missing attributes",
 };
 
+/* The ids are what the config, the API and the log speak; a person reads a product name. Kept in
+ * one map so the select, the toast and any later surface cannot disagree — and an unknown id is
+ * spelled out from itself rather than shown raw. */
+const PLATFORM_LABELS = { ollama: "Ollama", lmstudio: "LM Studio" };
+const platformLabel = (id) =>
+  PLATFORM_LABELS[id] ||
+  String(id).replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
 const EMPTY_FILTERS = { tier: "", sched: "", status: "", category: null, subcategory: null };
 
 const state = {
@@ -1220,6 +1228,14 @@ async function renderSettings() {
           '<input id="apiBase" type="text" value="' + esc(state.apiBase) + '" placeholder="' + esc(window.location.origin) + '" />' +
           '<span class="hint">If you are running the GUI on a different host from the API, set the full URL here.</span>' +
         '</div>';
+    // A pinned platform outranks the shipped order, and a select cannot say so: on a fresh install
+    // the first provider is the one every LLM task would use.
+    const platforms = (s.tagging && Array.isArray(s.tagging.platforms)) ? s.tagging.platforms : [];
+    const activePlatform = (s.tagging && s.tagging.activePlatform) || "";
+    const pinnedNote = activePlatform && platforms.length && activePlatform !== platforms[0].id
+      ? '<span class="hint">Pinned in the runtime settings; the shipped default is ' +
+        esc(platformLabel(platforms[0].id)) + '.</span>'
+      : "";
     body.innerHTML =
       '<div class="grid grid-stats mb-4">' +
         '<div class="stat" style="cursor: default;"><span class="stat-num">' + esc((s.node && s.node.id) || "—") + '</span><span class="stat-label">node id</span></div>' +
@@ -1233,10 +1249,11 @@ async function renderSettings() {
       '<div class="field">' +
         '<label for="taggingPlatform">LLM platform</label>' +
         '<select id="taggingPlatform">' +
-          ((s.tagging && Array.isArray(s.tagging.platforms) ? s.tagging.platforms : [])
-            .map((p) => '<option value="' + esc(p.id) + '"' + (s.tagging && s.tagging.activePlatform === p.id ? " selected" : "") + '>' + esc(p.id) + ' (' + esc(p.baseUrl || "") + ')</option>').join("")) +
+          platforms
+            .map((p) => '<option value="' + esc(p.id) + '"' + (activePlatform === p.id ? " selected" : "") + '>' + esc(platformLabel(p.id)) + ' (' + esc(p.baseUrl || "") + ')</option>').join("") +
         '</select>' +
         '<span class="hint">Which platform Skyhook should probe for models and load models from.</span>' +
+        pinnedNote +
       '</div>' +
       '<h2 class="h-section">Remote control</h2>' +
       '<p><button class="btn ' + ((s.node && s.node.allowRemote) ? "btn-danger" : "btn-primary") + '" id="toggleRemoteBtn" type="button" data-remote-on="' + ((s.node && s.node.allowRemote) ? "1" : "0") + '">' +
@@ -1266,7 +1283,10 @@ async function renderSettings() {
         const id = platInput.value;
         try {
           await post("/api/settings", { taggingPlatform: id });
-          toast("Tagging platform set to " + id + ".", "ok");
+          toast("Tagging platform set to " + platformLabel(id) + ".", "ok");
+          // The panel is the only place that says "pinned", so it repaints from what the server
+          // now holds rather than from what the change handler assumed.
+          renderSettings();
         } catch (err) { toast("Save failed: " + err.message, "err"); }
       });
     }
