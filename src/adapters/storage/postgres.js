@@ -95,8 +95,8 @@ function hostOf(connectionString) {
 /**
  * Postgres's inspector — `information_schema`, over its own pool.
  *
- * It deliberately does not call the adapter factory above: that factory runs `CREATE TABLE IF NOT
- * EXISTS`, and a read-only probe must not create a table in a user's database.
+ * It opens its own pool rather than calling the adapter factory above: the factory's handle is a write
+ * handle, and a probe has to answer while the table it is asked about may not exist yet.
  */
 registerInspector("postgres", async (config, { table } = {}) => {
   let Pool;
