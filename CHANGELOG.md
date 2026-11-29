@@ -10,6 +10,30 @@ once the desktop track ships — a signed installer.
 
 ## [Unreleased]
 
+### Added
+
+- The mark is a crane hook. `skyhook-logo.svg` is redrawn as a cable in the accent token feeding a
+  12.5/96 ice bowl with an open throat — twice the previous monoline's weight, so it survives the
+  16 px title bar and the 24 px taskbar button where a 7/96 stroke was a hairline. The master itself
+  ships as `src/gui/icons/logo.svg` and is the document's first `rel="icon"`, so a browser tab gets
+  the vector instead of a downscale of `icon-192`.
+
+### Changed
+
+- The app icons' plate is a rounded rect (22% radius) with real alpha in the corners, and its border
+  drops to 5% now that the mark carries its own margin. `maskable-512` stays full-bleed square: an OS
+  mask crops it, and a transparent corner there is a white corner.
+- `src-tauri/icons/icon.ico` carries seven entries — 16, 24, 32, 48, 64 and 128 as 32-bpp DIBs with a
+  1-bit AND mask built from the alpha, and 256 as a PNG — where it carried one 256 px PNG that Windows
+  rescaled three times for three different surfaces. `icons/icon.png` joins the bundle list for the
+  non-Windows targets.
+
+### Fixed
+
+- A replaced `icon.ico` now reaches the taskbar. The window sets its icon explicitly when it is built
+  instead of leaving the default to the shell, which is where a tile drawn for the previous identity
+  could outlive the file it came from.
+
 ## [0.6.0]
 
 ### Added
