@@ -178,6 +178,28 @@ test("every button can say what it does on hover", async (t) => {
   });
 });
 
+test("the status bar reports an estimate and admits when it has none", async (t) => {
+  await t.test("the bar has somewhere to put it", () => {
+    assert.match(html, /id="statusEta"/, "the status bar has no ETA segment");
+    assert.match(html, /id="statusEtaSep"[^>]*hidden/, "the segment's separator is not initially hidden");
+  });
+
+  await t.test("it is drawn from the runs and hidden when there are none", () => {
+    const body = functionBody(app, "function renderStatusEta() {");
+    assert.ok(body, "app.js has no `renderStatusEta()`");
+    assert.match(body, /item\.hidden = !show/, "the segment never hides");
+    assert.match(body, /sep\.hidden = !show/, "the separator is left behind");
+    assert.match(body, /r\.etaMs != null/, "a missing estimate is not treated as missing");
+    assert.match(body, /known\.length \? fmtEta\(longest\) : "—"/, "no dash for an unknown estimate");
+    assert.match(app, /renderStatusEta\(\);/, "renderStatus() never calls it");
+  });
+
+  await t.test("a running row shows its own figure", () => {
+    assert.match(app, /r\.etaMs != null/, "the running list ignores the estimate");
+    assert.match(app, /· ETA ' \+ esc\(fmtEta\(r\.etaMs\)\)/, "the row does not print it");
+  });
+});
+
 test("a seeder can be inspected from every surface that lists one", async (t) => {
   await t.test("the table row and the card both offer the verb", () => {
     const inspect = (app.match(/data-action="inspect"/g) || []).length;

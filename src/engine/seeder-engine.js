@@ -379,14 +379,34 @@ function extractError(output) {
 // ── Active-run registry (for live logs + stop) ─────────────────────────────
 const activeRuns = new Map(); // source -> { child, startedAt, logFile, script }
 
+/* The per-run figure, from a batch entry. `known` is what keeps this honest: `runPool` falls back
+ * to a default duration so a batch ETA exists from the first second, but a seeder that has never
+ * run has no estimate of its own, and a `runJob` (an LLM task, a pipeline verb) is not in a batch
+ * at all. Both answer null, which the GUI draws as "—" rather than a number nobody can keep. */
+export function runEstimate(elapsedMs, est) {
+  const expectedMs = est && est.known ? est.expectedMs : null;
+  return {
+    expectedMs,
+    etaMs: expectedMs == null ? null : Math.max(0, expectedMs - elapsedMs),
+  };
+}
+
 export function listRunning() {
-  return [...activeRuns.entries()].map(([source, r]) => ({
-    source,
-    script: r.script,
-    startedAt: r.startedAt,
-    elapsedMs: Date.now() - new Date(r.startedAt).getTime(),
-    logFile: r.logFile,
-  }));
+  const now = Date.now();
+  const estimates = new Map();
+  const batch = batches.length ? batches[batches.length - 1] : null;
+  if (batch) for (const r of batch.remaining) estimates.set(r.source, r);
+  return [...activeRuns.entries()].map(([source, r]) => {
+    const elapsedMs = now - new Date(r.startedAt).getTime();
+    return {
+      source,
+      script: r.script,
+      startedAt: r.startedAt,
+      elapsedMs,
+      logFile: r.logFile,
+      ...runEstimate(elapsedMs, estimates.get(source)),
+    };
+  });
 }
 
 // Run-batch progress (for "x/y remaining" + ETA in the GUI). One entry per
@@ -633,10 +653,10 @@ export async function runPool(seeders, opts = {}) {
     stagedTotal: 0,
     concurrency,
     startedAt: new Date().toISOString(),
-    remaining: seeders.map((s) => ({
-      source: s.source,
-      expectedMs: getState(db, s.source)?.last_duration_ms ?? DEFAULT_DURATION_MS,
-    })),
+    remaining: seeders.map((s) => {
+      const hist = getState(db, s.source)?.last_duration_ms ?? null;
+      return { source: s.source, expectedMs: hist ?? DEFAULT_DURATION_MS, known: hist != null };
+    }),
   };
   batches.push(batch);
 

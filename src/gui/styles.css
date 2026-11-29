@@ -664,6 +664,9 @@ body.resizing { user-select: none; }
  * a status bar that grows a second row has stopped being a status bar. */
 .status-item { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .status-item.due { color: var(--warn); }
+/* `hidden` has to beat the inline-flex above: the ETA segment is the one item in the bar that
+ * appears and disappears with the runs, and its separator goes with it. */
+.status-item[hidden], .status-sep[hidden] { display: none; }
 #statusEndpoint { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
 #statusSync { color: var(--text-subtle); }
 /* A poll older than twice the idle interval means the console is not being refreshed: the fresh

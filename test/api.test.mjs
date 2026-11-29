@@ -17,6 +17,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import { loadConfig } from "../src/config.js";
+import { runEstimate } from "../src/engine/seeder-engine.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = join(root, `.tmp-api-${process.pid}`);
@@ -487,3 +488,32 @@ test("api: a boot with no config file says which directory it used", async () =>
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+/* `/api/running` reports one estimate per job. What it must never do is report a number the box
+ * cannot back up: a seeder that has never run has no duration of its own, and a `runJob` — an LLM
+ * task or a pipeline verb — is not in a batch at all, so both answer null and the console draws a
+ * dash. `runPool`'s 30 s fallback still keeps the *batch* ETA alive from the first second. */
+test("a running job's estimate is only what the engine can prove", async (t) => {
+  await t.test("a seeder with a recorded duration counts down", () => {
+    assert.deepEqual(runEstimate(12_000, { expectedMs: 60_000, known: true }), {
+      expectedMs: 60_000, etaMs: 48_000,
+    });
+  });
+
+  await t.test("an overrun floors at zero instead of going negative", () => {
+    assert.deepEqual(runEstimate(90_000, { expectedMs: 60_000, known: true }), {
+      expectedMs: 60_000, etaMs: 0,
+    });
+  });
+
+  await t.test("a seeder with no history is not given the batch default", () => {
+    assert.deepEqual(runEstimate(5_000, { expectedMs: 30_000, known: false }), {
+      expectedMs: null, etaMs: null,
+    });
+  });
+
+  await t.test("a job outside any batch says nothing at all", () => {
+    assert.deepEqual(runEstimate(5_000, undefined), { expectedMs: null, etaMs: null });
+  });
+});
+

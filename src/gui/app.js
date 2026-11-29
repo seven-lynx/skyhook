@@ -510,11 +510,16 @@ function llmLabel(source) {
 }
 function runRow(label, r, isHeartbeat) {
   const logHref = isHeartbeat ? "#/log/tagger" : "#/log/" + encodeURIComponent(r.source);
+  // The estimate is whatever the engine could prove (`/api/running`'s `etaMs`), and its absence
+  // is shown as its absence: a made-up number on a live run is worse than no number.
+  const eta = r.etaMs != null
+    ? ' <span class="muted" title="Estimated from this seeder\'s last run">· ETA ' + esc(fmtEta(r.etaMs)) + '</span>'
+    : "";
   let html =
     '<div class="due-row">' +
       '<span class="spin-pulse"></span>' +
       '<strong>' + esc(label) + '</strong>' +
-      '<span class="muted">' + (isHeartbeat ? "running" : esc(fmtElapsed(r.elapsedMs))) + '</span>' +
+      '<span class="muted">' + (isHeartbeat ? "running" : esc(fmtElapsed(r.elapsedMs))) + eta + '</span>' +
       '<a class="btn btn-sm" href="' + logHref + '">View log</a>';
   if (!isHeartbeat) {
     html +=
@@ -2292,6 +2297,31 @@ function renderStatus() {
     // fresh would be the lie, so it changes colour instead of ticking.
     syncEl.classList.toggle("stale", !state.lastRefreshAt || Date.now() - state.lastRefreshAt > 2 * POLL_IDLE_MS);
   }
+  renderStatusEta();
+}
+
+/* The bar's one moving number: what is running and when it is likely over. With jobs in parallel
+ * the batch ends at the last one, so the figure is the longest estimate, and a run with no history
+ * contributes nothing but a "no estimate" line in the tooltip. */
+function renderStatusEta() {
+  const item = $("#statusEta");
+  const sep = $("#statusEtaSep");
+  const runs = state.running || [];
+  if (!item) return;
+  const show = runs.length > 0;
+  item.hidden = !show;
+  if (sep) sep.hidden = !show;
+  if (!show) {
+    item.textContent = "";
+    item.removeAttribute("title");
+    return;
+  }
+  const known = runs.filter((r) => r.etaMs != null);
+  const longest = known.reduce((a, r) => Math.max(a, r.etaMs), 0);
+  item.textContent = runs.length + " running · ETA " + (known.length ? fmtEta(longest) : "—");
+  item.title = runs
+    .map((r) => r.source + " · " + fmtElapsed(r.elapsedMs) + (r.etaMs != null ? " · ETA " + fmtEta(r.etaMs) : " · no estimate"))
+    .join("\n");
 }
 
 
