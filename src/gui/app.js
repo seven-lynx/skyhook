@@ -840,7 +840,13 @@ function gapCards(g) {
   const order = ["category", "subcategory", "tags", "contentType", "quality", "attributes"];
   return order.map((k) => {
     const n = (g.missing && g.missing[k]) ?? 0;
-    return '<div class="stat" style="cursor: default;"><span class="stat-num">' + Number(n).toLocaleString() + '</span><span class="stat-label">' + GAP_LABELS[k] + '</span></div>';
+    const zero = !Number(n);
+    // A card is the door to the task that closes the gap: a count with no verb is a fact nobody
+    // can act on. A zero card is disabled rather than hidden, so the row keeps its shape.
+    return '<button class="stat" type="button" data-gap="' + k + '"' + (zero ? " disabled" : "") +
+      ' title="' + (zero ? "Nothing missing here" : esc("Ask the LLM to fix this — you confirm the task and the model first")) + '">' +
+      '<span class="stat-num">' + Number(n).toLocaleString() + '</span>' +
+      '<span class="stat-label">' + GAP_LABELS[k] + '</span></button>';
   }).join("");
 }
 
@@ -1119,6 +1125,20 @@ async function ejectModel() {
   }
 }
 
+/* One request path for a targeted pass, shared by the toolbar and a gap card so the two cannot
+ * drift. A named model may need loading, and the server does that inside this request (which
+ * answers on the model-load ceiling, not the 15 s every other route gets — #70). */
+async function startTaggingTask({ task, model, provider, minTags }) {
+  const body = { task };
+  if (model) body.model = model;
+  if (provider) body.provider = provider;
+  if (minTags != null) body.minTags = minTags;
+  const res = await post("/api/tagging/run", body, model ? MODEL_LOAD_TIMEOUT_MS : undefined);
+  toast("Started " + res.task + ".", "ok");
+  navigate("#/log/" + encodeURIComponent(res.job));
+  return res;
+}
+
 async function runTask() {
   const taskSel = $("#tagTask");
   const task = taskSel && taskSel.value;
@@ -1131,18 +1151,62 @@ async function runTask() {
     const loaded = await loadSelectedModel();
     if (!loaded) return;
   }
-  const body = { task };
-  if (model) body.model = model;
-  if (provider) body.provider = provider;
+  let minTags;
   if (t && t.minTags != null) {
     const n = parseInt(($("#tagMinTags") && $("#tagMinTags").value) || "", 10);
-    if (Number.isFinite(n) && n > 0) body.minTags = n;
+    if (Number.isFinite(n) && n > 0) minTags = n;
   }
-  try {
-    const res = await post("/api/tagging/run", body);
-    toast("Started " + res.task + ".", "ok");
-    navigate("#/log/" + encodeURIComponent(res.job));
-  } catch (err) { toast(err.message, "err"); }
+  try { await startTaggingTask({ task, model, provider, minTags }); }
+  catch (err) { toast(err.message, "err"); }
+}
+
+/* A gap card's confirmation: what the task asks the model to do, how many rows are waiting, which
+ * model, and the count when the task takes one. The model list is the toolbar's own options, so
+ * the two surfaces cannot offer different models, and the confirm says what it will start. */
+async function openGapTask(gap) {
+  const n = (state.taggingGaps && state.taggingGaps.missing && state.taggingGaps.missing[gap]) ?? 0;
+  if (!state.tagTasks.length) await renderTaggingTasks();
+  const task = state.tagTasks.find((t) => t.gap === gap);
+  if (!task) { toast("No task fills " + (GAP_LABELS[gap] || gap) + ".", "err"); return; }
+  openModal((modal) => {
+    const body = document.createElement("div");
+    body.innerHTML =
+      '<p>' + esc(GAP_LABELS[gap] || gap) + ': <strong>' + Number(n).toLocaleString() + '</strong>' +
+        (n === 1 ? " row" : " rows") + ' waiting.</p>' +
+      '<p class="muted">' + esc(task.description || 'Run the "' + task.label + '" task with the model you pick.') + '</p>' +
+      '<div class="field"><label for="gapModel">Model</label><select id="gapModel"></select></div>' +
+      (task.minTags != null
+        ? '<div class="field"><label for="gapMinTags">Min tags</label>' +
+          '<input id="gapMinTags" type="number" min="1" step="1" value="' + task.minTags + '" /></div>'
+        : "");
+    const source = $("#tagModel");
+    const sel = body.querySelector("#gapModel");
+    sel.innerHTML = source ? source.innerHTML : '<option value="">Configured model</option>';
+    if (source && source.value) sel.value = source.value;
+    const cancel = mkBtn("Cancel", "btn", "Close without starting anything");
+    const confirmBtn = mkBtn("Run task", "btn-primary", "Start " + task.label);
+    cancel.addEventListener("click", closeModal);
+    confirmBtn.addEventListener("click", async () => {
+      const chosen = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+      const model = chosen && chosen.value ? chosen.value : null;
+      const provider = model && chosen ? (chosen.dataset.provider || null) : null;
+      let minTags;
+      const mt = body.querySelector("#gapMinTags");
+      if (mt) {
+        const v = parseInt(mt.value, 10);
+        if (Number.isFinite(v) && v > 0) minTags = v;
+      }
+      confirmBtn.disabled = true;
+      try {
+        await startTaggingTask({ task: task.key, model, provider, minTags });
+        closeModal();
+      } catch (err) {
+        toast(err.message, "err");
+        confirmBtn.disabled = false;
+      }
+    });
+    modalShell(modal, { title: "Confirm — " + task.label, body, actions: [cancel, confirmBtn] });
+  });
 }
 
 async function renderTimer() {
@@ -2471,6 +2535,16 @@ function bind() {
     const btn = e.target.closest("[data-stop-one]");
     if (btn) stopRuns(btn.dataset.stopOne);
   });
+
+  // Both hosts, because the gap cards are drawn on Pipeline and on Stats; the containers are
+  // static nodes, so one delegated listener each survives every repaint.
+  for (const sel of ["#taggingGaps", "#statsGaps"]) {
+    const el = $(sel);
+    if (el) el.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-gap]");
+      if (card && !card.disabled) openGapTask(card.dataset.gap);
+    });
+  }
 
   const pc = $("#pipelineCards");
   if (pc) pc.addEventListener("click", (e) => {

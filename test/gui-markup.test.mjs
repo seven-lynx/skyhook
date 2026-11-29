@@ -200,6 +200,31 @@ test("the status bar reports an estimate and admits when it has none", async (t)
   });
 });
 
+test("a gap card opens the task that closes it", async (t) => {
+  await t.test("the card is a button that carries its gap", () => {
+    assert.match(app, /<button class="stat" type="button" data-gap="/, "the card is still an inert div");
+    assert.match(app, /data-gap="' \+ k \+ '"/, "the card does not name its gap");
+    assert.match(app, /zero \? " disabled" : ""/, "an empty gap is left clickable");
+  });
+
+  await t.test("the click opens a confirmation naming the task", () => {
+    assert.match(app, /e\.target\.closest\("\[data-gap\]"\)/, "nothing listens for a card click");
+    assert.match(app, /openGapTask\(card\.dataset\.gap\)/, "the click opens nothing");
+    assert.match(app, /async function openGapTask\(gap\)/, "there is no dialog to open");
+    assert.match(app, /title: "Confirm — " \+ task\.label/, "the dialog does not name the task");
+    assert.match(app, /task\.description \|\|/, "the dialog drops the task's own sentence");
+    assert.match(app, /task\.minTags != null/, "the count is offered to every task, not only those that take one");
+  });
+
+  await t.test("the dialog and the toolbar share one request path", () => {
+    const mentions = (app.match(/startTaggingTask\(/g) || []).length;
+    assert.equal(mentions, 3, "expected one definition and two callers");
+    assert.match(app, /async function runTask[\s\S]{0,1200}await startTaggingTask\(/, "the toolbar kept its own path");
+    assert.match(app, /post\("\/api\/tagging\/run", body, model \? MODEL_LOAD_TIMEOUT_MS : undefined\)/,
+      "a model load inside the request would hit the 15 s ceiling (#70)");
+  });
+});
+
 test("a seeder can be inspected from every surface that lists one", async (t) => {
   await t.test("the table row and the card both offer the verb", () => {
     const inspect = (app.match(/data-action="inspect"/g) || []).length;

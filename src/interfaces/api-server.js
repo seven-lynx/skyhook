@@ -447,7 +447,7 @@ export function startServer(port = 4173, { host = "127.0.0.1" } = {}) {
       // ── tagging task definitions (config-driven) ───────────────────────
       if (method === "GET" && path === "/api/tagging/tasks") {
         const tasks = getTasks().map((t) => ({
-          key: t.key, label: t.label, target: t.target ?? null,
+          key: t.key, label: t.label, description: t.description ?? null, target: t.target ?? null,
           gap: t.gap ?? null, reprocess: !!t.reprocess,
           minTags: t.minTags ?? null,
         }));

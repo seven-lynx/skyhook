@@ -944,8 +944,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
   transition: background var(--dur) var(--ease);
   text-decoration: none; color: inherit;
   min-width: 0;
+  /* A card that is a button is still a card: the UA's centred, shrink-wrapped default would
+   * re-shape every gap card the moment it gained a verb. */
+  text-align: left; font: inherit; width: 100%;
 }
 .stat:hover { background: var(--bg-hover); text-decoration: none; }
+.stat:disabled { cursor: default; }
+.stat:disabled:hover { background: var(--bg-elevated); }
 .stat-num {
   font-family: var(--font-mono);
   font-size: var(--text-2xl);

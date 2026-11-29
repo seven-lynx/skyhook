@@ -517,3 +517,37 @@ test("a running job's estimate is only what the engine can prove", async (t) => 
   });
 });
 
+
+
+/* A gap card opens a confirmation that names the task's own sentence in the operator's words, so
+ * the sentence has to reach the browser. Every shipped task carries one, and the six gap keys the
+ * cards are labelled with each map to a task — without that mapping the card would open nothing. */
+test("api: the task catalogue reaches the console with a description", async () => {
+  const { startServer } = await import("../src/interfaces/api-server.js");
+  const server = startServer(0);
+  try {
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const res = await fetch(`${base}/api/tagging/tasks`);
+    assert.equal(res.status, 200);
+    const { tasks } = await res.json();
+    assert.ok(Array.isArray(tasks) && tasks.length >= 14, "the shipped catalogue is short");
+
+    for (const t of tasks) {
+      assert.equal(typeof t.description, "string", `${t.key} carries no description`);
+      assert.ok(t.description.length > 20, `${t.key}'s description is a stub`);
+    }
+
+    const byGap = new Map(tasks.filter((t) => t.gap).map((t) => [t.gap, t.key]));
+    for (const gap of ["category", "subcategory", "tags", "contentType", "quality", "attributes"]) {
+      assert.ok(byGap.has(gap), `no task fills the ${gap} gap`);
+    }
+    assert.equal(byGap.get("category"), "fill-category");
+    assert.equal(byGap.get("contentType"), "fill-content-type");
+
+    const sparse = tasks.find((t) => t.key === "fill-tags-sparse");
+    assert.equal(sparse.minTags, 3, "the count the dialog asks for is the task's own");
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

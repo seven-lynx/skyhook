@@ -21,36 +21,45 @@ const prompt = (rel) => join(PACKAGE_ROOT, rel);
 const DEFAULT_TASKS = [
   {
     key: "fill-category", label: "Fill missing categories", gap: "category",
+    // `description` is the sentence a confirmation names: what the model is asked to do, in the
+    // operator's words rather than the prompt file's. Null-safe in the API and the GUI, because a
+    // config-supplied task list need not carry one.
+    description: "Ask the model to assign one of the eight pillars to every URL that has none.",
     promptFile: prompt("config/prompts/fill-category.md"),
     filterClause: "AND u.category_id IS NULL",
     target: "category", resumeSource: "task:fill-category",
   },
   {
     key: "fill-subcategory", label: "Fill missing subcategories", gap: "subcategory",
+    description: "Pick a subcategory from the vocabulary for URLs that already have a pillar.",
     promptFile: prompt("config/prompts/fill-subcategory.md"),
     filterClause: "AND u.subcategory_id IS NULL AND u.category_id IS NOT NULL",
     target: "subcategory", resumeSource: "task:fill-subcategory",
   },
   {
     key: "fill-tags", label: "Add tags to untagged URLs", gap: "tags",
+    description: "Generate 2-5 tags for every untagged URL, plus the attributes and quality the tag prompt returns.",
     promptFile: null,
     filterClause: "AND u.id NOT IN (SELECT url_id FROM local_url_tags)",
     target: "tags", resumeSource: "task:fill-tags",
   },
   {
     key: "fill-content-type", label: "Fill missing content types", gap: "contentType",
+    description: "Classify each URL as article, research, tutorial, review, opinion, news, reference, gallery, interactive or other.",
     promptFile: prompt("config/prompts/fill-content-type.md"),
     filterClause: `AND (u.id NOT IN (SELECT url_id FROM local_url_attributes) OR u.id IN (SELECT url_id FROM local_url_attributes WHERE content_type IS NULL))`,
     target: "contentType", resumeSource: "task:fill-content-type",
   },
   {
     key: "fill-quality", label: "Fill missing quality assessments", gap: "quality",
+    description: "Score each URL from 0 to 10 and set its type flags.",
     promptFile: prompt("config/prompts/fill-quality.md"),
     filterClause: `AND (u.id NOT IN (SELECT url_id FROM local_url_quality) OR u.id IN (SELECT url_id FROM local_url_quality WHERE quality_score IS NULL))`,
     target: "quality", resumeSource: "task:fill-quality",
   },
   {
     key: "fill-attributes", label: "Fill missing attributes", gap: "attributes",
+    description: "Read the audience level, depth, tone and news-ness off each URL.",
     promptFile: prompt("config/prompts/fill-attributes.md"),
     filterClause: `AND (u.id NOT IN (SELECT url_id FROM local_url_attributes) OR u.id IN (SELECT url_id FROM local_url_attributes WHERE audience_level IS NULL))`,
     target: "attributes", resumeSource: "task:fill-attributes",
@@ -60,32 +69,38 @@ const DEFAULT_TASKS = [
   // "already tagged by this run" exclusion).
   {
     key: "recheck-category", label: "Recheck all categories",
+    description: "Re-ask for a pillar on every URL, including the ones already filled.",
     promptFile: prompt("config/prompts/fill-category.md"),
     filterClause: "", target: "category", resumeSource: "task:recheck-category", reprocess: true,
   },
   {
     key: "recheck-subcategory", label: "Recheck all subcategories",
+    description: "Re-ask for a subcategory on every URL that has a pillar.",
     promptFile: prompt("config/prompts/fill-subcategory.md"),
     filterClause: "AND u.category_id IS NOT NULL",
     target: "subcategory", resumeSource: "task:recheck-subcategory", reprocess: true,
   },
   {
     key: "recheck-tags", label: "Recheck tags on all URLs",
+    description: "Re-ask for tags on every URL and replace what is stored.",
     promptFile: null,
     filterClause: "", target: "tags", resumeSource: "task:recheck-tags", reprocess: true,
   },
   {
     key: "recheck-content-type", label: "Recheck all content types",
+    description: "Re-classify every URL, overwriting the stored content type.",
     promptFile: prompt("config/prompts/fill-content-type.md"),
     filterClause: "", target: "contentType", resumeSource: "task:recheck-content-type", reprocess: true,
   },
   {
     key: "recheck-quality", label: "Recheck all quality assessments",
+    description: "Re-score every URL from 0 to 10, overwriting the stored score.",
     promptFile: prompt("config/prompts/fill-quality.md"),
     filterClause: "", target: "quality", resumeSource: "task:recheck-quality", reprocess: true,
   },
   {
     key: "recheck-attributes", label: "Recheck all attributes",
+    description: "Re-read the attributes of every URL, overwriting what is stored.",
     promptFile: prompt("config/prompts/fill-attributes.md"),
     filterClause: "", target: "attributes", resumeSource: "task:recheck-attributes", reprocess: true,
   },
@@ -93,12 +108,14 @@ const DEFAULT_TASKS = [
   // Recheck only URLs whose existing fill was low-confidence.
   {
     key: "recheck-low-confidence-attributes", label: "Recheck low-confidence attributes",
+    description: "Re-ask only where the stored attribute confidence is below 0.7.",
     promptFile: prompt("config/prompts/fill-attributes.md"),
     filterClause: "AND u.id IN (SELECT url_id FROM local_url_attributes WHERE confidence IS NOT NULL AND confidence < 0.7)",
     target: "attributes", resumeSource: "task:recheck-low-confidence-attributes", reprocess: true,
   },
   {
     key: "recheck-low-confidence-quality", label: "Recheck low-confidence quality",
+    description: "Re-ask only where the stored quality confidence is below 0.7.",
     promptFile: prompt("config/prompts/fill-quality.md"),
     filterClause: "AND u.id IN (SELECT url_id FROM local_url_quality WHERE confidence IS NOT NULL AND confidence < 0.7)",
     target: "quality", resumeSource: "task:recheck-low-confidence-quality", reprocess: true,
@@ -107,6 +124,7 @@ const DEFAULT_TASKS = [
   // Add tags to URLs that have fewer than minTags tags (configurable).
   {
     key: "fill-tags-sparse", label: "Add tags to URLs with few tags",
+    description: "Add tags where a URL has fewer than the minimum, leaving the rest alone.",
     promptFile: null,
     filterClause: "", target: "tags", resumeSource: "task:fill-tags-sparse", minTags: 3,
   },
