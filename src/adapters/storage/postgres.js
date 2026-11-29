@@ -33,11 +33,11 @@ registerStorage("postgres", async (config) => {
   const urlQ = q(urlCol);
   const placeholders = columns.map((_, i) => `$${i + 1}`).join(", ");
 
+  // No DDL here. A factory that ran `CREATE TABLE IF NOT EXISTS` turned a typo in `schema.json`, or a
+  // `schemaFile` that did not resolve, into a junk table in a real database — and made a read-only
+  // probe impossible without opening its own pool. The table is the user's to create: `skyhook connect`
+  // and `storage test` print the statement, and a missing one is the driver's error at the first write.
   const pool = connectionString ? new Pool({ connectionString }) : new Pool();
-
-  await pool.query(
-    `CREATE TABLE IF NOT EXISTS ${q(table)} (${columns.map((c) => `${q(c)} TEXT`).join(", ")}, UNIQUE(${urlQ}))`,
-  );
 
   return {
     provider: "postgres",

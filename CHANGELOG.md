@@ -70,6 +70,15 @@ once the desktop track ships — a signed installer.
   give: it now says it cannot compare, instead of reporting `0 already present` and a new count
   nothing checks. The staged/held split is reported only by an adapter that can point at a table,
   and a dry run over an empty set says so rather than printing an empty note.
+- `skyhook init` and `skyhook connect` read one provider roster. Each kept its own copy of the list
+  and the adapters kept a third, so a fifth provider needed three edits and nothing failed when the
+  copies disagreed — `init` could refuse a provider the wizard offered. The registry now reports the
+  roster from the modules it ships (#66).
+- The postgres adapter no longer creates its target table. Constructing it ran
+  `CREATE TABLE IF NOT EXISTS`, so a typo in `schema.json` — or a `schemaFile` that did not resolve —
+  left a junk table in a database Skyhook does not own, and the read-only inspector had to open a pool
+  of its own to avoid writing. A missing table is now the driver's error at the first write, and
+  `storage test` still prints the `create table` that fixes it (#62).
 
 ## [0.5.1]
 

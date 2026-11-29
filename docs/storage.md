@@ -15,6 +15,12 @@ in `skyhook.config.json` → `storage.provider`.
 | `supabase` | `url` + `serviceRoleKey` | hosted Postgres via Supabase |
 | `postgres` | `connectionString` (or `POSTGRES_URL` / `DATABASE_URL` / `PG*` env) | direct Postgres connection |
 
+`skyhook init --provider` and `skyhook connect` offer exactly the providers an install ships, and the
+roster is derived from the modules in `src/adapters/storage/` — so a new provider is one module there,
+its row above, and nothing else. There is no second list to keep in step.
+
+No adapter creates its table, except `sqlite`, whose file Skyhook owns.
+
 ## Connect a database (wizard)
 
 `skyhook connect` writes `storage` and `schema.json` from what the target actually has, instead of
@@ -50,6 +56,12 @@ Three rules it enforces, so a wizard cannot create the problem it is meant to re
   is the file every `init` copies, so the wizard asks for `--schema <path>` there instead.
 - **It never runs DDL.** A table the credential cannot see is an error naming the visible ones; a
   missing table in `storage test` prints the `create table` it would need.
+
+No adapter creates its table either, except SQLite, whose file Skyhook owns. Against Postgres or
+Supabase a missing table is the driver's own error at the first write, so a typo in `schema.json` — or
+a `schemaFile` that does not resolve — cannot leave a junk table in a database Skyhook does not own.
+`storage test` is the read-only way to find out before the rows are staged, and it prints the
+`create table` that fixes a missing one.
 
 ## Verifying a connection
 

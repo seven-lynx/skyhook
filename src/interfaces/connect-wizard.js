@@ -20,12 +20,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve } from "path";
 import { confirm, input, password, select } from "@inquirer/prompts";
 import {
-  CANONICAL_FIELDS, inspectStorage, suggestMapping, validateMapping,
+  CANONICAL_FIELDS, inspectStorage, listStorageProviders, suggestMapping, validateMapping,
 } from "../adapters/storage/index.js";
 
 /** The wizard's first choice. `DEFAULTS.storage.provider` stays `stage` — a default is not a nudge. */
 export const DEFAULT_PROVIDER = "supabase";
-export const PROVIDERS = ["supabase", "postgres", "sqlite", "stage"];
+/** The roster the registry reports, so a fifth provider is one file and no second edit here. */
+export const PROVIDERS = listStorageProviders();
 
 /** Read a JSON config, tolerating the BOM an editor or PowerShell 5.1 writes. */
 export function readJsonConfig(file) {

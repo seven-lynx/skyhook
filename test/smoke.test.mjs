@@ -218,16 +218,27 @@ test("clearDiscovery removes a source's discovery cache", () => {
   rmSync(cfg.dataDir, { recursive: true, force: true });
 });
 
-test("postgres adapter is registered (not 'unknown provider')", async () => {
-  try {
-    await createStorage({
-      ...getConfig(),
-      storage: { provider: "postgres", connectionString: "postgres://localhost:1/nope", schemaFile: null },
-    });
-    assert.fail("expected a connection/install error");
-  } catch (e) {
-    assert.ok(!/Unknown storage provider/.test(e.message), `postgres should be registered: ${e.message}`);
-  }
+// `pg` is an optional dependency: without it the postgres factory refuses to construct at all, so the
+// case below skips rather than fails on an install that omitted it.
+const pgSkip = await import("pg").then(() => false, () => "optional dependency 'pg' is not installed");
+
+test("postgres registers without touching the database it will write to", { skip: pgSkip }, async () => {
+  // Constructing the adapter used to run `CREATE TABLE IF NOT EXISTS` against the target. A pool that
+  // is never queried cannot fail, so a dead host is the proof that construction issues no DDL.
+  const storage = await createStorage({
+    ...getConfig(),
+    storage: { provider: "postgres", connectionString: "postgres://localhost:1/nope", schemaFile: null },
+  });
+  assert.equal(storage.provider, "postgres");
+  assert.equal(typeof storage.upsert, "function");
+  assert.equal(typeof storage.findExisting, "function");
+});
+
+test("an unknown provider is refused, with the roster in the message", async () => {
+  await assert.rejects(
+    createStorage({ ...getConfig(), storage: { provider: "nosuchdb", schemaFile: null } }),
+    /Unknown storage provider "nosuchdb"\. Available: .*stage/,
+  );
 });
 
 test("tag() returns category/subcategory/tags via a stubbed provider", async () => {
