@@ -148,7 +148,7 @@ Run `node bin/skyhook.js help <command>` for a command's flags.
 |---|---|---|
 | `stage` (default) | nothing | offline JSONL staging / air-gapped |
 | `sqlite` | nothing | self-contained local database |
-| `supabase` | `url` + `serviceRoleKey` | hosted Postgres |
+| `supabase` | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | hosted Postgres |
 | `postgres` | `connectionString` (or `POSTGRES_URL`) | direct Postgres |
 
 `node bin/skyhook.js connect` writes the provider and the `schema.json` mapping for you, then
