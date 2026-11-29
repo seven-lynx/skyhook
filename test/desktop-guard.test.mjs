@@ -56,6 +56,7 @@ const distWrapper = join(root, "scripts", "desktop-dist.mjs");
 const stageScript = join(root, "scripts", "stage-desktop-app.mjs");
 const latestJsonScript = join(root, "scripts", "latest-json.mjs");
 const guiApp = join(root, "src", "gui", "app.js");
+const guiClient = join(root, "src", "gui", "api-client.js");
 const guiHtml = join(root, "src", "gui", "index.html");
 
 /** Every file under `dir` whose name ends with `ext`, as absolute paths. */
@@ -182,15 +183,21 @@ function ciNodeMajors(yaml) {
  *
  * The shapes are matched rather than the names: the injected script's exact
  * literal, and `headers.Authorization` in the one function that builds them, so a
- * docblock that merely mentions a flag does not read as wiring.
+ * docblock that merely mentions a flag does not read as wiring. The renderer is
+ * two files since #70 — `app.js` passes the token to `api-client.js`, which builds
+ * the headers — so the second argument is the pair, read as one surface.
  */
-function tokenWiring(mainRs, appJs) {
+function rendererSource(appJs) {
+  return appJs + "\n" + readFileSync(guiClient, "utf8");
+}
+
+function tokenWiring(mainRs, renderer) {
   return {
     toSidecar: /\.env\(\s*"SKYHOOK_REMOTE_TOKEN"/.test(mainRs),
     toWindow:
       mainRs.includes(".initialization_script(")
       && mainRs.includes("\"window.__SKYHOOK_DESKTOP__ = {};\""),
-    fromWindow: /headers\.Authorization/.test(appJs) && appJs.includes("__SKYHOOK_DESKTOP__"),
+    fromWindow: /headers\.Authorization/.test(renderer) && renderer.includes("__SKYHOOK_DESKTOP__"),
   };
 }
 
@@ -477,7 +484,7 @@ test("guard: the trigger rule reads the on: header, not the job body", () => {
 });
 
 test("guard: the shell's token reaches the sidecar and the window", () => {
-  const wiring = tokenWiring(readFileSync(shellMain, "utf8"), readFileSync(guiApp, "utf8"));
+  const wiring = tokenWiring(readFileSync(shellMain, "utf8"), rendererSource(readFileSync(guiApp, "utf8")));
   assert.deepEqual(
     wiring,
     { toSidecar: true, toWindow: true, fromWindow: true },
@@ -487,7 +494,7 @@ test("guard: the shell's token reaches the sidecar and the window", () => {
 
 test("guard: the token rule refuses a handshake with a half removed", () => {
   const mainRs = readFileSync(shellMain, "utf8");
-  const appJs = readFileSync(guiApp, "utf8");
+  const renderer = rendererSource(readFileSync(guiApp, "utf8"));
 
   // Drop each half from a copy and the wiring must go false — a rule that passes
   // on the real files but cannot fail is not a rule.
@@ -495,17 +502,17 @@ test("guard: the token rule refuses a handshake with a half removed", () => {
   // 1. The child never learns the token, so every POST its schedules make is 403.
   const noEnv = mainRs.replace('.env("SKYHOOK_REMOTE_TOKEN", token)', "");
   assert.notEqual(noEnv, mainRs, "main.rs still sets the env var");
-  assert.equal(tokenWiring(noEnv, appJs).toSidecar, false);
+  assert.equal(tokenWiring(noEnv, renderer).toSidecar, false);
 
   // 2. The window is never told, so its own POSTs carry no credential.
   const noScript = mainRs.replace(".initialization_script(script.as_str())", "");
   assert.notEqual(noScript, mainRs, "main.rs still injects the flag");
-  assert.equal(tokenWiring(noScript, appJs).toWindow, false);
+  assert.equal(tokenWiring(noScript, renderer).toWindow, false);
 
-  // 3. The flag reaches the page but `api()` ignores it.
+  // 3. The flag reaches the page but the request module ignores it.
   const header = 'if (token && method === "POST") headers.Authorization = `Bearer ${token}`;';
-  const noHeader = appJs.replace(header, "");
-  assert.notEqual(noHeader, appJs, "app.js still sets the bearer header");
+  const noHeader = renderer.replace(header, "");
+  assert.notEqual(noHeader, renderer, "the renderer still sets the bearer header");
   assert.equal(tokenWiring(mainRs, noHeader).fromWindow, false);
 });
 

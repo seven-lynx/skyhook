@@ -57,6 +57,13 @@ once the desktop track ships — a signed installer.
 
 ### Fixed
 
+- A GUI model load is no longer aborted at 15 s. Every request shared one ceiling while the server
+  allows a load 180 s (Ollama) or 120 s (LM Studio) and answers the load route only when the model is
+  in memory — so the browser printed `Load failed: Request timed out (15s)` on a box whose model landed
+  seconds later, and **Run task**, which awaits the load, never started. The request seam moved to
+  `src/gui/api-client.js` (the first GUI module a test can import), where the load gets its own ceiling
+  and the message names the wait it was given; `test/gui-client.test.mjs` fails if that ceiling ever
+  drops below either server's (#70).
 - The console's *Auto-refresh* switch survives a repaint of the Settings pane:
   opening, leaving and returning no longer leaves the box ticking over a
   scheduler that never heard it, and loading `/#/settings` directly now arms it.
