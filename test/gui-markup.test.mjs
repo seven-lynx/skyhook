@@ -25,15 +25,18 @@ const app = read("src", "gui", "app.js");
 
 /** The declarations of the rule whose selector matches exactly, or null when there is no such rule. */
 function ruleBody(sheet, selector) {
-  const at = sheet.indexOf(selector);
-  if (at === -1) return null;
-  const open = sheet.indexOf("{", at + selector.length);
-  if (open === -1) return null;
-  // The selector is only itself when nothing but whitespace sits between it and its brace, so
-  // `.brand` cannot answer for `.brand-sub` and a longer selector cannot answer for this one.
-  if (sheet.slice(at + selector.length, open).trim() !== "") return null;
-  const close = sheet.indexOf("}", open + 1);
-  return close === -1 ? null : sheet.slice(open + 1, close);
+  // Every occurrence, because a longer selector can come first (`#seederBody tr:focus-visible`
+  // before `#seederBody tr`) and only one of them is the rule being asked for.
+  let at = sheet.indexOf(selector);
+  while (at !== -1) {
+    const open = sheet.indexOf("{", at + selector.length);
+    if (open !== -1 && sheet.slice(at + selector.length, open).trim() === "") {
+      const close = sheet.indexOf("}", open + 1);
+      return close === -1 ? null : sheet.slice(open + 1, close);
+    }
+    at = sheet.indexOf(selector, at + 1);
+  }
+  return null;
 }
 
 /** The body of one function, from its signature to the first closing brace at column 0. */
@@ -172,5 +175,34 @@ test("every button can say what it does on hover", async (t) => {
   await t.test("mkBtn gives every modal button the title it was handed", () => {
     assert.match(app, /function mkBtn\(label, cls, title\)/, "mkBtn takes no title");
     assert.match(app, /b\.title = title \|\| label;/, "mkBtn never assigns it");
+  });
+});
+
+test("a seeder can be inspected from every surface that lists one", async (t) => {
+  await t.test("the table row and the card both offer the verb", () => {
+    const inspect = (app.match(/data-action="inspect"/g) || []).length;
+    assert.equal(inspect, 2, "expected one Inspect button in the table and one on the card");
+    assert.match(app, /aria-label="Inspect ' \+ esc\(s\.source\)/, "the table's Inspect has no accessible name");
+    assert.match(app, /title="Show this seeder in the inspector"/, "the Inspect buttons carry no tip");
+  });
+
+  await t.test("the handler picks instead of opening the log", () => {
+    assert.match(app, /action === "inspect"\) setFocus\(source\)/, "the action does not set the pick");
+  });
+
+  await t.test("the palette names the verb, from any section", () => {
+    assert.match(app, /label: "Inspect: " \+ s\.source/, "the palette has no Inspect row");
+    assert.match(app, /function inspectSource\(source\)/, "no off-section path exists");
+    assert.match(app, /pendingFocus = state\.route\.name === "seeders" \? null : source/,
+      "a palette pick cannot survive the section change");
+    assert.match(app, /if \(pendingFocus\) \{\r?\n\s+const next = pendingFocus;/, "the route never consumes it");
+  });
+
+  await t.test("the empty inspector says how to pick", () => {
+    assert.match(app, /Inspect: &lt;source&gt;/, "the empty state does not name the palette row");
+    const rowRule = ruleBody(css, "#seederBody tr");
+    assert.ok(rowRule && /cursor:\s*pointer/.test(rowRule), "the row does not look clickable");
+    const cardRule = ruleBody(css, ".seeder-card");
+    assert.ok(cardRule && /cursor:\s*pointer/.test(cardRule), "the card does not look clickable");
   });
 });

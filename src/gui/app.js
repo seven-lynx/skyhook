@@ -306,6 +306,12 @@ function handleRouteChange() {
     closePalette();
   }
   if (!deepLink) state.route = r;
+  // A palette pick that had to change section arrives here, after the clear above has run.
+  if (pendingFocus) {
+    const next = pendingFocus;
+    pendingFocus = null;
+    setFocus(next);
+  }
   const route = state.route;
   $$(".surface").forEach((p) => p.classList.toggle("active", p.dataset.route === route.name));
   $$(".rail-item, .navlist-item, .bn-item").forEach((el) => el.classList.toggle("active", el.dataset.route === route.name));
@@ -424,6 +430,7 @@ function renderSeeders() {
       '<td class="' + statusCls + '">' + esc(result || (s.lastError ? s.lastError : s.lastStatus || "—")) + '</td>' +
       '<td class="muted">' + esc(fmtIn(s.nextRunAt)) + '</td>' +
       '<td class="col-actions">' +
+        '<button class="icon-btn sm" data-action="inspect" data-source="' + esc(s.source) + '" aria-label="Inspect ' + esc(s.source) + '" title="Show this seeder in the inspector"><svg class="ic" aria-hidden="true"><use href="#ic-info"/></svg></button>' +
         '<button class="icon-btn sm" data-action="run" data-source="' + esc(s.source) + '" aria-label="Run ' + esc(s.source) + '" title="Run now"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg></button>' +
         '<button class="icon-btn sm" data-action="schedule" data-source="' + esc(s.source) + '" aria-label="Edit schedule" title="Edit schedule"><svg class="ic" aria-hidden="true"><use href="#ic-cog"/></svg></button>' +
         '<button class="icon-btn sm" data-action="toggle" data-source="' + esc(s.source) + '" aria-label="Toggle schedule" title="' + (s.scheduled ? "Disable" : "Enable") + '"><svg class="ic" aria-hidden="true"><use href="#ic-power"/></svg></button>' +
@@ -454,6 +461,7 @@ function renderSeeders() {
           '<div class="sc-status ' + statusCls + '">' + esc(s.lastStatus || "never run") + '</div>' +
           '<div class="sc-result">' + esc(result || (s.lastError ? s.lastError : "—")) + '</div>' +
           '<div class="sc-actions">' +
+            '<button class="btn btn-sm" data-action="inspect" data-source="' + esc(s.source) + '" title="Show this seeder in the inspector">Inspect</button>' +
             '<button class="btn btn-sm" data-action="run" data-source="' + esc(s.source) + '" title="Run this seeder now"><svg class="ic" aria-hidden="true"><use href="#ic-play"/></svg><span>Run</span></button>' +
             '<button class="btn btn-sm" data-action="schedule" data-source="' + esc(s.source) + '" title="Edit this seeder\'s cadence">Schedule</button>' +
             '<button class="btn btn-sm" data-action="toggle" data-source="' + esc(s.source) + '" title="' + (s.scheduled ? "Stop scheduling this seeder" : "Give this seeder a schedule again") + '">' + (s.scheduled ? "Disable" : "Enable") + '</button>' +
@@ -1708,6 +1716,19 @@ function wireRowFocus() {
 
 const RUN_BARS = 20;
 
+/* A pick belongs to the section that offered it (`handleRouteChange` clears it on a change), and
+ * the palette can name a seeder from any section. So a palette pick off-section leaves the source
+ * here and lets the route change consume it, instead of setting it now and watching the change
+ * drop it a moment later. */
+let pendingFocus = null;
+
+/** Switch to Seeders and inspect `source`, whichever section the caller was on. */
+function inspectSource(source) {
+  pendingFocus = state.route.name === "seeders" ? null : source;
+  navigate("#/seeders");
+  if (!pendingFocus) setFocus(source);
+}
+
 function focusedSeeder() {
   return state.seeders.find((s) => s.source === state.focus) || null;
 }
@@ -1767,7 +1788,9 @@ function renderInspector() {
   if (!s) {
     body.innerHTML =
       '<p class="pane-empty">Nothing selected.</p>' +
-      '<p class="pane-note">Pick a seeder in the work surface to see its cadence, recent runs and actions.</p>';
+      '<p class="pane-note">Pick a seeder — a row in the Seeders table, <strong>Inspect</strong> on a card, ' +
+        'or <code>Inspect: &lt;source&gt;</code> in the palette (Ctrl/Cmd+K) — to see its cadence, ' +
+        'recent runs and actions.</p>';
     return;
   }
   // A run that finished since the fetch leaves the cached history one run short: refetch it.
@@ -2372,6 +2395,7 @@ function bind() {
         const action = btn.dataset.action;
         const source = btn.dataset.source;
         if (action === "run") runSources([source]);
+        else if (action === "inspect") setFocus(source);
         else if (action === "schedule") openSchedule(source);
         else if (action === "toggle") toggleSchedule(source);
         return;
@@ -2701,6 +2725,8 @@ function paletteMatches(query) {
       // A display name is what the table shows, so it becomes the hint rather than a second label.
       const note = s.displayName && s.displayName !== s.source ? s.displayName : "";
       rows.push(
+        { group: "Seeders", label: "Inspect: " + s.source, hint: note || "show in the inspector",
+          run: () => inspectSource(s.source) },
         { group: "Seeders", label: "Log: " + s.source, hint: note || "open log",
           run: () => navigate("#/log/" + encodeURIComponent(s.source)) },
         { group: "Seeders", label: "Run: " + s.source, hint: note || "run now",
