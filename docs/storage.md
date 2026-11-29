@@ -15,6 +15,12 @@ in `skyhook.config.json` → `storage.provider`.
 | `supabase` | `url` + `serviceRoleKey` | hosted Postgres via Supabase |
 | `postgres` | `connectionString` (or `POSTGRES_URL` / `DATABASE_URL` / `PG*` env) | direct Postgres connection |
 
+`skyhook init --provider` and `skyhook connect` offer exactly the providers an install ships, and the
+roster is derived from the modules in `src/adapters/storage/` — so a new provider is one module there,
+its row above, and nothing else. There is no second list to keep in step.
+
+No adapter creates its table, except `sqlite`, whose file Skyhook owns.
+
 ## Connect a database (wizard)
 
 `skyhook connect` writes `storage` and `schema.json` from what the target actually has, instead of
