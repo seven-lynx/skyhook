@@ -18,7 +18,7 @@ import { readFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 
-import { backdropFrom } from "../scripts/build-icons.js";
+import { backdropFrom, iconPlan } from "../scripts/build-icons.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const guiDir = join(root, "src", "gui");
@@ -59,4 +59,71 @@ test("build-icons reads --bg instead of carrying a second colour", () => {
 
 test("backdropFrom refuses a stylesheet with no --bg token", () => {
   assert.throws(() => backdropFrom(":root { --bg-elevated: #101215; }"), /no `--bg: #rrggbb` token/);
+});
+
+test("the icon plan is the transparency decision, as data", () => {
+  const plan = iconPlan();
+  assert.equal(plan.length, 4, "four derivatives per build");
+  assert.deepEqual(
+    plan.filter((p) => p.transparent).map((p) => p.name),
+    ["logo-96.png"],
+    "the header logo is the one derivative that keeps its alpha",
+  );
+  for (const spec of plan) {
+    assert.match(spec.name, /\.png$/, `${spec.name} is not a png`);
+    assert.ok(spec.canvas - spec.pad * 2 > 0, `${spec.name}'s border is wider than its canvas`);
+  }
+  // The numbers live in the plan; a `makeIcon(192, 14, …)` back in the build would be a second copy.
+  const script = readFileSync(join(root, "scripts", "build-icons.js"), "utf8");
+  assert.match(script, /for \(const spec of iconPlan\(\)\)/, "the build does not read the plan");
+  assert.doesNotMatch(script, /makeIcon\(\s*\d+\s*,/, "an icon is written outside the plan");
+});
+
+/**
+ * The bytes, not the plan. `sharp` is a devDependency, so a `--omit=dev` install skips this rather
+ * than failing for a reason that has nothing to do with the logo — the same reasoning the header of
+ * this file records for `backdropFrom`.
+ */
+let sharp = null;
+try {
+  sharp = (await import("sharp")).default;
+} catch {
+  sharp = null;
+}
+
+test("logo-96 keeps its alpha and the app icons keep their plate", {
+  skip: sharp ? false : "needs the sharp devDependency (install without --omit=dev)",
+}, async () => {
+  const read = async (name) => {
+    const { data, info } = await sharp(readFileSync(join(guiDir, "icons", name)))
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const px = (x, y) => {
+      const i = (y * info.width + x) * info.channels;
+      return [data[i], data[i + 1], data[i + 2], data[i + 3]];
+    };
+    let ink = 0;
+    for (let y = 0; y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) if (px(x, y)[3] > 128) ink++;
+    }
+    return { px, size: info.width, ink, area: info.width * info.height };
+  };
+
+  const logo = await read("logo-96.png");
+  for (const [x, y] of [[0, 0], [logo.size - 1, 0], [0, logo.size - 1], [logo.size - 1, logo.size - 1]]) {
+    assert.equal(logo.px(x, y)[3], 0, `logo-96 has ink at its corner (${x},${y})`);
+  }
+  assert.ok(logo.ink > 200, "logo-96 is blank");
+  assert.ok(logo.ink < logo.area * 0.6, "logo-96 is a solid block, not a mark on nothing");
+
+  const backdrop = backdropFrom(css);
+  const app = await read("icon-512.png");
+  for (const [x, y] of [[0, 0], [app.size - 1, app.size - 1]]) {
+    const corner = app.px(x, y);
+    assert.equal(corner[3], 255, "the app icon lost its plate");
+    assert.deepEqual(corner.slice(0, 3), [backdrop.r, backdrop.g, backdrop.b],
+      "the app icon's plate is not --bg");
+  }
+  assert.ok(app.ink > app.area * 0.9, "the app icon is not covering its canvas");
 });

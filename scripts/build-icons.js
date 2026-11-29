@@ -2,19 +2,23 @@
 /**
  * build-icons.js — generate PWA icons from the master skyhook logo.
  *
- * Inputs:  ./skyhook-logo.png  (any size, square preferred, white background is fine)
+ * Inputs:  ./skyhook-logo.svg  (the mark; vector, transparent, tracked as the one source)
  * Outputs: src/gui/icons/icon-192.png
  *          src/gui/icons/icon-512.png
  *          src/gui/icons/maskable-512.png  (PWA splash — logo with safe-area padding)
- *          src/gui/icons/logo-96.png       (the header logo — a 32 px slot, no need for 3.2 MB)
+ *          src/gui/icons/logo-96.png       (the header logo — the only derivative that keeps alpha)
  *          docs/skyhook-logo-512.png       (copy of the 512 variant for the README)
+ *          skyhook-logo.png                (a 2000 px render of the SVG, for anything wanting raster)
  *
- * The source PNG has a baked-in white background, so the composite is what supplies the dark
- * square. That backdrop is **not** a literal here: it is `--bg` read out of `src/gui/styles.css`,
- * which is also what `manifest.webmanifest` and `index.html` carry. The palette used to live in two
- * places — a navy `#0f1d3a` in this file against a near-black console — so the header logo was a
- * navy tile on a #090a0c bar, and `logo-96` was worse: it took no background at all and showed the
- * master's white (#26). `test/icons.test.mjs` fails if the three files disagree again.
+ * The master is drawn on nothing, so a backdrop is a per-derivative decision: the app icons are
+ * composited on the console's own `--bg` (a taskbar tile and a maskable icon need a plate), and
+ * `logo-96` keeps its alpha so the mark sits on the command bar rather than on a coloured tile.
+ * `iconPlan()` is that decision as data, and a test reads it without sharp.
+ *
+ * The backdrop is **not** a literal here: it is `--bg` read out of `src/gui/styles.css`, which is
+ * also what `manifest.webmanifest` and `index.html` carry. The palette used to live in two places —
+ * a navy `#0f1d3a` in this file against a near-black console — so the header logo was a navy tile
+ * on a #090a0c bar (#26). `test/icons.test.mjs` fails if the three files disagree again.
  *
  * Uses sharp (no ffmpeg dependency, no C++ toolchain). Run with:
  *
@@ -27,9 +31,28 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
-const SRC = join(ROOT, "skyhook-logo.png");
+const SRC = join(ROOT, "skyhook-logo.svg");
+const SRC_PNG = join(ROOT, "skyhook-logo.png");
 const ICON_DIR = join(ROOT, "src", "gui", "icons");
 const STYLE = join(ROOT, "src", "gui", "styles.css");
+
+/**
+ * Every derivative this script writes, as data.
+ *
+ * Pure and exported for the same reason `backdropFrom` is: the transparency of the header logo is
+ * a decision a test can read, not a side effect of an `if` inside a build. `transparent` means the
+ * derivative keeps the master's alpha; `false` means the mark is composited on the console's own
+ * `--bg`, which is what a taskbar tile and a maskable icon need (a maskable icon must fill its safe
+ * zone, and a light-theme tile with no plate is a mark floating on nothing).
+ */
+export function iconPlan() {
+  return [
+    { name: "icon-192.png", canvas: 192, pad: 14, transparent: false },
+    { name: "icon-512.png", canvas: 512, pad: 36, transparent: false },
+    { name: "maskable-512.png", canvas: 512, pad: 102, transparent: false },
+    { name: "logo-96.png", canvas: 96, pad: 7, transparent: true },
+  ];
+}
 
 /**
  * The GUI's own backdrop, as sharp wants it, read out of the stylesheet that paints it.
@@ -52,7 +75,7 @@ export function backdropFrom(css) {
 async function build() {
   if (!existsSync(SRC)) {
     console.error(`✘ master logo not found: ${SRC}`);
-    console.error("  Place skyhook-logo.png at the repo root before running this script.");
+    console.error("  Place skyhook-logo.svg at the repo root before running this script.");
     process.exit(1);
   }
   mkdirSync(ICON_DIR, { recursive: true });
@@ -62,48 +85,46 @@ async function build() {
   const sharp = (await import("sharp")).default;
   const BACKDROP = backdropFrom(readFileSync(STYLE, "utf8"));
   const label = "#" + [BACKDROP.r, BACKDROP.g, BACKDROP.b].map((n) => n.toString(16).padStart(2, "0")).join("");
+  const CLEAR = { r: 0, g: 0, b: 0, alpha: 0 };
+  // The master is vector, so it is rasterised once at a density that covers every output and then
+  // downscaled: librsvg at the default 72 dpi would give a 96 px source and every icon would be an
+  // upscale.
+  const load = (density) => sharp(SRC, { density });
 
   /**
-   * Composite the source logo on a `--bg` canvas, centered, with a uniform border.
-   * @param {number} canvas  - output size in px (e.g. 192, 512)
-   * @param {number} pad     - px of surround around the logo
+   * Composite the master on a square canvas, centered, with a uniform border.
+   * @param {{ name: string, canvas: number, pad: number, transparent: boolean }} spec
    */
-  async function makeIcon(canvas, pad, outName) {
+  async function makeIcon(spec) {
+    const { name, canvas, pad, transparent } = spec;
     const logoSize = canvas - pad * 2;
-    const resized = await sharp(SRC)
-      .resize(logoSize, logoSize, { fit: "contain", background: BACKDROP })
+    const background = transparent ? CLEAR : BACKDROP;
+    const resized = await load(1500)
+      .resize(logoSize, logoSize, { fit: "contain", background })
       .png()
       .toBuffer();
-    await sharp({
-      create: { width: canvas, height: canvas, channels: 4, background: BACKDROP },
-    })
+    await sharp({ create: { width: canvas, height: canvas, channels: 4, background } })
       .composite([{ input: resized, gravity: "center" }])
       .png({ compressionLevel: 9 })
-      .toFile(join(ICON_DIR, outName));
-    console.log(`✓ ${outName} (${canvas}×${canvas}, ${label} border=${pad}px)`);
+      .toFile(join(ICON_DIR, name));
+    console.log(`✓ ${name} (${canvas}×${canvas}, ${transparent ? "alpha" : label} border=${pad}px)`);
   }
 
+  // The tracked PNG is a render of the tracked SVG, not a second source: anything that wants a
+  // raster (a forum post, a favicon generator) gets one that matches the build.
+  await load(1500).resize(2000, 2000, { fit: "contain", background: CLEAR })
+    .png({ compressionLevel: 9 }).toFile(SRC_PNG);
+  console.log("✓ skyhook-logo.png (2000×2000, alpha)");
+
   // Regular PWA icons: 7% padding on each side — logo covers the canvas with a small frame, so a
-  // splash screen never flashes white.
-  await makeIcon(192, 14, "icon-192.png");
-  await makeIcon(512, 36, "icon-512.png");
-
-  // Maskable: 20% safe-area on each side so OS-driven circle/squircle crops never clip the
-  // satellite. (Logo is centered in the inner 60% of the canvas.)
-  await makeIcon(512, 102, "maskable-512.png");
-
-  // Header derivative: `.brand-logo` is a 32 px box, so 96 px covers a 3× display at a fraction of
-  // the master's weight. It goes through `makeIcon` like the rest — `resize({fit:"contain"})` alone
-  // changes nothing on a square source whose background is baked in, so the header showed the
-  // master's white as a tile on the dark bar (#26). Same 7% frame as `icon-192`, so the header and
-  // the home-screen icon are the same mark at two sizes.
-  await makeIcon(96, 7, "logo-96.png");
+  // splash screen never flashes white. Maskable takes 20%, the safe area OS crops respect.
+  for (const spec of iconPlan()) await makeIcon(spec);
 
   // Also keep a copy at the repo root for the README / docs.
   copyFileSync(join(ICON_DIR, "icon-512.png"), join(ROOT, "docs", "skyhook-logo-512.png"));
   console.log("✓ docs/skyhook-logo-512.png");
 
-  console.log("\nAll icons generated. Commit src/gui/icons/ and docs/skyhook-logo-512.png.");
+  console.log("\nAll icons generated. Commit src/gui/icons/, docs/skyhook-logo-512.png and skyhook-logo.png.");
 }
 
 // An importer (the test) gets `backdropFrom`; only a direct run writes files.
