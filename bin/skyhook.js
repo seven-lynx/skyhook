@@ -608,7 +608,8 @@ function cmdSettings(a) {
 
 // ── init ────────────────────────────────────────────────────────────────────
 async function cmdInit(a) {
-  const providers = ["stage", "sqlite", "supabase", "postgres"];
+  const { listStorageProviders } = await import("../src/adapters/storage/index.js");
+  const providers = listStorageProviders();
   const provider = val(a, "--provider", "stage");
   if (!providers.includes(provider)) {
     console.error(`Unknown provider "${provider}". Use: ${providers.join(" | ")}`);

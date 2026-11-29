@@ -6,7 +6,8 @@
  * canonical fields onto the user's actual table/columns via `schema.json`, then
  * writes them. Adapters self-register via `registerStorage`.
  */
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, readdirSync, existsSync } from "fs";
+import { fileURLToPath } from "url";
 
 /** Canonical fields a seeder may produce on a row. */
 export const CANONICAL_FIELDS = [
@@ -147,6 +148,35 @@ export function registerStorage(id, factory) {
   adapters[id] = factory;
 }
 
+const PROVIDER_DIR = fileURLToPath(new URL("./", import.meta.url));
+
+/**
+ * The storage providers this install ships — one list, read by `skyhook init`, the connect wizard and
+ * every refusal message, instead of three hand-kept copies that could disagree in silence.
+ *
+ * It is derived from the modules beside this file (each `*.js` but this one), because the directory is
+ * the only place a provider has to appear in order to exist: a fifth provider is one file and no
+ * second edit. `test/storage-providers.test.mjs` imports every id here and fails unless it registers
+ * itself, so a helper module dropped in the directory is a red suite rather than a database `init`
+ * offers and cannot open.
+ */
+export function listStorageProviders() {
+  try {
+    return readdirSync(PROVIDER_DIR)
+      .filter((file) => file.endsWith(".js") && file !== "index.js")
+      .map((file) => file.slice(0, -3))
+      .sort();
+  } catch {
+    // A tree that cannot be read still answers with what has already registered in this process.
+    return registeredStorageProviders();
+  }
+}
+
+/** The ids whose modules have registered themselves here — the registry as it actually stands. */
+export function registeredStorageProviders() {
+  return Object.keys(adapters).sort();
+}
+
 /**
  * Load a provider's module so it can self-register, and return whatever it registered.
  *
@@ -169,7 +199,7 @@ export async function createStorage(config) {
   const factory = await loadProvider(provider);
   if (!factory) {
     throw new Error(
-      `Unknown storage provider "${provider}". Available: ${Object.keys(adapters).join(", ") || "(none)"}`,
+      `Unknown storage provider "${provider}". Available: ${listStorageProviders().join(", ") || "(none)"}`,
     );
   }
   return factory(config);
