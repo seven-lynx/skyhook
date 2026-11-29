@@ -2842,6 +2842,11 @@ function applyDesktopChrome() {
 }
 
 async function init() {
+  // Which window this is, stated once and before the first render: the shell's title bar already
+  // carries the name and the icon, so the bar's own brand block steps aside (`styles.css`,
+  // `[data-shell="desktop"]`). The markup stays where it is — `#apiLabel` is written from here and
+  // from `renderStatus()`, and a browser tab still shows the block.
+  document.documentElement.dataset.shell = isDesktop() ? "desktop" : "browser";
   applyDesktopChrome();
   $("#apiLabel").textContent = "api: " + apiBase();
   bind();

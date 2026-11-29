@@ -256,6 +256,12 @@ code, kbd {
 }
 .brand-sub.offline { color: var(--err); }
 
+/* One identity, not two: inside the desktop shell the window's own title bar shows the icon and
+ * the name, so this block steps aside and the bar keeps only the palette door. The element itself
+ * stays in the DOM — `#apiLabel` is written by `init()` and `renderStatus()`, and a browser tab
+ * still renders the brand block unchanged. */
+[data-shell="desktop"] .brand { display: none; }
+
 .bar-right {
   display: flex; align-items: center; gap: var(--space-1);
   margin-left: auto;
