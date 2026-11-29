@@ -306,7 +306,10 @@ Task fields: `key`, `label`, `promptFile` (with a `## System Prompt` section),
   pick a **Model** (detected from your configured providers; blank uses
   `tagging.model`), set **Min tags** for the sparse-tags task, then **Run**.
   Progress streams in the live-log drawer under a `task:<key>` tab. The
-  **Tagging Gaps** cards show how many URLs are missing each kind of info.
+  **Tagging Gaps** cards show how many URLs are missing each kind of info, and each card is a
+  shortcut to the task that closes it: the click opens a confirmation naming the task, the row count
+  and the task's own one-line description, offering the same model list and asking for **Min tags**
+  only where the task takes one. Confirming starts the same job the toolbar would.
 - **CLI** — `skyhook tag --task fill-category [--model NAME] [--provider NAME] [--min-tags N] [--eject]`
 - **API** — `GET /api/tagging/tasks` (task list), `GET /api/tagging/models`
   (installed models), `GET /api/tagging/missing` (counts),

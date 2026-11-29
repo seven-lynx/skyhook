@@ -32,6 +32,10 @@ port on `127.0.0.1` only, and the window is pinned to that origin: a base URL le
 The first screen is the same one `skyhook init` produces — seeders, schedules, staged results,
 pipeline. Nothing about the app changes what a seeder, a category or a tag means.
 
+One identity, not two: the window's own title bar carries the name and the icon, so the console's
+command bar drops its brand block inside the app. The same page in a browser still shows it, and the
+API endpoint remains in the status bar (`#statusEndpoint`) either way.
+
 ## Where the data lives
 
 State lives under the app's own data directory, **not** beside the installer and **not** in the

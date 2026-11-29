@@ -58,7 +58,7 @@ JSON" }` — neither hangs the request, and the listener keeps serving.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/running` | `{ running, batch: { total, completed, remaining, etaMs } }` |
+| GET | `/api/running` | `{ running, batch: { total, completed, remaining, etaMs } }` — each `running` entry carries `elapsedMs`, `expectedMs` and `etaMs` from the seeder's last duration; a `task:*` or pipeline job has no history and reports both as `null` |
 | GET | `/api/logs/:source` | Tail a live log (`?tail=N`) |
 | POST | `/api/stop` | `{ source? }` — stop one or all runs |
 | GET | `/api/timer` | Current timer plan |
