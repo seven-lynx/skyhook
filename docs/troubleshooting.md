@@ -167,3 +167,22 @@ invents a tag on the far side; it drops the row and counts it.
 **Command** — reconcile the vocabularies, then re-run `skyhook upload`. The expected
 upload count is `local_url_tags` joined to the target `tags`, never the raw local row
 count.
+
+## A pipeline card starts, and its log says a module cannot be found
+
+**Symptom** — *Retry failed URLs* or *Tag URLs with no tags* appears to do nothing: the
+toast says the job exited, the dock opens on its log, and the whole of it is
+`Error: Cannot find module '…\Skyhook\app\bin\skyhook.js'` with `code: 'MODULE_NOT_FOUND'`.
+
+**Cause** — the installed app's `app\` directory has no `bin\`. Every built-in pipeline job
+is spawned as `<package>/bin/skyhook.js` (`src/interfaces/pipeline.js`, `PACKAGE_ROOT`), so
+an installer staged without that tree ships an app whose job buttons cannot start —
+in-process cards (*Start tagging*, curation, upload) still work, which is what makes it
+look like one button is broken rather than the install. `scripts/stage-desktop-app.mjs`
+now lists `bin` in `APP_TREES` and refuses to finish when the copy lacks it.
+
+**Command** — `npm run desktop:dist` from a tree whose staging list includes `bin`, then
+reinstall. A one-off repair on an existing install copies the repository's `bin\` into
+`%LOCALAPPDATA%\Skyhook\app\bin\`; the next update replaces `app\` and the fix has to come
+from the installer. Any job log can be read without Explorer through the dock's **Copy**
+button, which puts the whole file on the clipboard.

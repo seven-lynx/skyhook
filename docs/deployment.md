@@ -96,9 +96,12 @@ runtime `desktop/sidecar.json` pins, refuses it unless the pin's `sha256` **and*
 nodejs.org's own `SHASUMS256.txt` agree, and unpacks it to
 `src-tauri/binaries/skyhook-sidecar-x86_64-pc-windows-msvc.exe` — the name Tauri's
 `externalBin` requires. `scripts/stage-desktop-app.mjs` assembles the application that
-runtime runs: `desktop/`, `src/` and `config/` plus a production `node_modules`, installed
-**by the pinned runtime** so `better-sqlite3`'s build matches the Node the installer
-ships, and then loaded once to prove it. `cargo tauri build` bundles the result as the
+runtime runs: `bin/`, `desktop/`, `src/` and `config/` plus a production `node_modules`,
+installed **by the pinned runtime** so `better-sqlite3`'s build matches the Node the
+installer ships, and then loaded once to prove it. Those four trees are one list
+(`APP_TREES`), and staging refuses to finish unless `app/bin/skyhook.js` made it into the
+copy: the pipeline cards spawn that file, so a tree without it is an installer whose
+buttons cannot start a job. `cargo tauri build` bundles the result as the
 `app` resource, and the installer is copied to `dist/desktop/`.
 
 A build also produces the **updater** half: the minisign `.sig` beside the installer, and a

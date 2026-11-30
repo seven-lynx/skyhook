@@ -2045,6 +2045,66 @@ async function renderLogBody() {
   }
 }
 
+/** The tail of one log as text: Copy hands over the file, never the rendered block. */
+async function logText(source) {
+  try {
+    const res = await get("/api/logs/" + encodeURIComponent(source) + "?tail=2000");
+    return (res.lines || []).join("\n").replace(/\s+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+/* A clipboard needs both a permission and a context, and the desktop shell's WebView2 is the one
+ * place `navigator.clipboard` can be absent. The textarea is the fallback that still copies there;
+ * the caller reports which happened, because a Copy button that silently does nothing is the
+ * defect it exists to fix. */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // A refused permission is not a dead clipboard: fall through to the selection copy.
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-1000px";
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  area.remove();
+  return ok;
+}
+
+/** Both Copy buttons, one handler: the dock and the surface copy the tab that is showing. */
+async function copyOpenLog() {
+  const source = logPageState.active || logPageState.source;
+  if (!source) { toast("No log open to copy.", "err"); return; }
+  const text = await logText(source);
+  if (!text) { toast(source + " has no output yet.", "err"); return; }
+  const lines = text.split("\n").length;
+  const ok = await copyText(text);
+  toast(
+    ok
+      ? "Copied " + lines + (lines === 1 ? " line" : " lines") + " from " + source + "."
+      : "Could not reach the clipboard — select the log text and press Ctrl+C.",
+    ok ? "ok" : "err",
+  );
+}
+
+/** The one line worth reporting when a job died instead of starting: its first error. */
+function firstError(text) {
+  const lines = String(text || "").split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.find((line) => /^(Error:|error:|\[fail\]|Cannot find module)/.test(line))
+    || lines.find((line) => /error|failed|cannot find/i.test(line))
+    || null;
+}
+
 // The log page refreshes the visible tab only: `renderLogBody` fetches one
 // source, so the cost of an open log is `loadRunning` + that one tail every
 // tick. 2 s is fast enough for a human reading it, and a hidden tab does
@@ -2593,6 +2653,11 @@ function bind() {
   if (ls) ls.addEventListener("click", () => logPageState.source && stopRuns(logPageState.source));
   const lsc = $("#logScheduleBtn");
   if (lsc) lsc.addEventListener("click", () => logPageState.source && openSchedule(logPageState.source));
+  // Two hosts, one handler: whichever Copy is reachable at this width copies the same tab.
+  for (const id of ["logCopyBtn", "dockCopyBtn"]) {
+    const cb = $("#" + id);
+    if (cb) cb.addEventListener("click", copyOpenLog);
+  }
   // The same tabs exist twice — the log surface (which the phone keeps) and the dock (the desktop's
   // only log) — so one delegation per host keeps both live without either owning the other.
   for (const id of LOG_TAB_HOSTS) {
@@ -2710,15 +2775,33 @@ async function startPipeline(kind) {
   try {
     const res = await post("/api/pipeline/" + kind);
     jobKey = res.job;
-    toast("Started " + jobKey + ".", "ok");
   } catch (err) { toast(err.message, "err"); return; }
   await loadRunning();
-  if (jobKey && state.running.some((r) => r.source === jobKey)) {
-    navigate("#/log/" + encodeURIComponent(jobKey));
-  } else {
+  if (!jobKey) {
     await loadPipeline();
     handleRouteChange();
+    return;
   }
+  // The job's log is opened either way. A card that exits in 120 ms — a missing entry point, a
+  // held `.tagger.lock` — used to leave the page exactly as it was, and the only evidence was a
+  // file the person had to know the path of. Now the dock shows it, and a dead job says why.
+  openLogPage(jobKey);
+  if (state.running.some((r) => r.source === jobKey)) {
+    toast("Started " + jobKey + ".", "ok");
+    navigate("#/log/" + encodeURIComponent(jobKey));
+    return;
+  }
+  const tail = await logText(jobKey);
+  const bad = firstError(tail);
+  const last = tail.split("\n").filter(Boolean).pop();
+  if (bad) toast(jobKey + " exited: " + bad, "err");
+  else if (last) toast(jobKey + " finished: " + last, "ok");
+  else toast(jobKey + " started, but wrote nothing to its log.", "err");
+  // The error is directly below the cards at this width, so the dock is opened on it rather than
+  // left collapsed with a toast as the only copy.
+  if (!isPhone()) setDockOpen(true);
+  await loadPipeline();
+  handleRouteChange();
 }
 
 async function writeTimer() {

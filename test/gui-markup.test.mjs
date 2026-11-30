@@ -253,3 +253,36 @@ test("a seeder can be inspected from every surface that lists one", async (t) =>
     assert.ok(cardRule && /cursor:\s*pointer/.test(cardRule), "the card does not look clickable");
   });
 });
+
+/* Copy is the one control whose job is to get text out of a `<pre>` that cannot be selected by a
+ * drag in the desktop shell — the reason it exists. Both hosts are asserted because the dock is
+ * the desktop's only log and the surface is the phone's. */
+test("the open log can be copied from the dock and from the surface", async (t) => {
+  await t.test("both hosts carry the control, with a tip", () => {
+    assert.match(html, /id="logCopyBtn"[^>]*aria-label="Copy this log"[\s\S]{0,80}?title="Copy this log to the clipboard"/,
+      "the log surface has no Copy control");
+    assert.match(html, /id="dockCopyBtn"[\s\S]{0,80}?title="Copy the open log to the clipboard"/,
+      "the dock has no Copy control");
+  });
+
+  await t.test("one handler copies the tab that is showing", () => {
+    const body = functionBody(app, "async function copyOpenLog() {");
+    assert.ok(body, "app.js has no copyOpenLog");
+    assert.match(body, /logPageState\.active \|\| logPageState\.source/, "it copies something other than the open tab");
+    assert.match(body, /toast\(/, "a copy that fails says nothing");
+  });
+
+  await t.test("the text comes from the file, and the clipboard has a fallback", () => {
+    const read = functionBody(app, "async function logText(source) {");
+    assert.ok(read, "app.js has no logText");
+    assert.match(read, /\/api\/logs\/.*\?tail=/, "the clipboard is filled from something other than the log file");
+    const copy = functionBody(app, "async function copyText(text) {");
+    assert.ok(copy, "app.js has no copyText");
+    assert.match(copy, /navigator\.clipboard[\s\S]*execCommand\("copy"\)/,
+      "a shell without navigator.clipboard cannot copy");
+  });
+
+  await t.test("both buttons reach that handler", () => {
+    assert.match(app, /for \(const id of \["logCopyBtn", "dockCopyBtn"\]\)/, "one of the two buttons is unwired");
+  });
+});
