@@ -12,7 +12,7 @@
  * own prompt, URL filter, parse logic, and write target.
  */
 import Database from "better-sqlite3";
-import { appendFileSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { loadText } from "./index.js";
 import { canonicalizeTagList } from "./canonicalize.js";
@@ -36,6 +36,37 @@ function normalizeTone(value, table) {
 
 const TAG_LOCK_STALE_MS = 15 * 60 * 1000;
 
+/** A pid is alive if it can be signalled — `EPERM` means someone else's process. */
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+/** The pid a lock file names, or `null` when it is unreadable or malformed. */
+function lockOwner(lockPath) {
+  try {
+    const pid = JSON.parse(readFileSync(lockPath, "utf8")).pid;
+    return Number.isInteger(pid) ? pid : null;
+  } catch {
+    return null; // a crash mid-write, or a hand-made file: no owner to believe
+  }
+}
+
+/**
+ * Take the tagger lock, reclaiming one whose worker is gone.
+ *
+ * `wx` is the whole race: the filesystem decides which worker wins. A stop that
+ * runs no handler — `taskkill /F` from the GUI, a crash, a killed terminal —
+ * leaves the file behind, so the owner decides: a lock naming a dead pid is
+ * stale the moment it is read, not fifteen minutes later. The age rule stays for
+ * the payload no pid can be read out of, which is what still refuses a lock a
+ * live worker holds.
+ */
 function acquireTagLock(lockPath) {
   const payload = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -44,8 +75,11 @@ function acquireTagLock(lockPath) {
       return;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
-      let stale = false;
-      try { stale = Date.now() - statSync(lockPath).mtimeMs >= TAG_LOCK_STALE_MS; } catch { stale = true; }
+      const owner = lockOwner(lockPath);
+      let stale = owner !== null && !pidAlive(owner);
+      if (!stale) {
+        try { stale = Date.now() - statSync(lockPath).mtimeMs >= TAG_LOCK_STALE_MS; } catch { stale = true; }
+      }
       if (!stale) throw new Error("another tagger is already running (lock file is fresh)");
       try { unlinkSync(lockPath); } catch {}
     }
@@ -442,11 +476,14 @@ export async function runOfflineTagWorker(opts = {}) {
 
   let shuttingDown = false;
   const cleanup = () => { try { if (lockHeld) releaseTagLock(lockPath); } catch {} try { db.close(); } catch {} };
-  process.on("SIGINT", () => {
+  // SIGTERM is what a POSIX job runner, `pkill` and this repo's own stop path
+  // send; listening for it only is what left the lock to a 15-minute age rule.
+  const onSignal = (signum) => {
     if (shuttingDown) { cleanup(); process.exit(1); }
     shuttingDown = true;
-    console.log("\n\n[stop] SIGINT received. Finishing current batch...");
-  });
+    console.log(`\n\n[stop] ${signum} received. Finishing current batch...`);
+  };
+  for (const signum of ["SIGINT", "SIGTERM"]) process.on(signum, () => onSignal(signum));
   process.on("exit", cleanup);
 
   let batchCount = 0;

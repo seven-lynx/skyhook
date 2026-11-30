@@ -10,11 +10,14 @@
  * The failure side is the other half: a retry has to find the failures *any*
  * pass recorded (`task:<key>:failed` from a gap task, not only `llm:failed`),
  * and the reported count is the outstanding markers rather than a tally that
- * can only grow (#86, #87).
+ * can only grow (#86, #87). The lock is the third: a worker that was stopped
+ * hard leaves `.tagger.lock` behind, and whether the next run is refused is
+ * decided by that file's owner, not only by its age (#88).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync } from "fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import Database from "better-sqlite3";
 import { runOfflineTagWorker } from "../src/adapters/tagging/offline-worker.js";
@@ -236,6 +239,65 @@ test("the failed count is the outstanding failures, not a running tally", async 
     assert.equal(retried.processedThisRun, 2, "the retry took both failures");
     assert.equal(retried.failed, 0, "a successful retry clears the count");
     assert.equal(checkpointFailed(dbPath), 0);
+  } finally {
+    globalThis.fetch = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+// #88: a stop that runs no handler — the GUI's `taskkill /F`, a crash, a closed
+// terminal — leaves `.tagger.lock` behind, and the next `tag` refused for fifteen
+// minutes because staleness was the file's *age* and nothing else. The pid in the
+// file is the fact that decides it.
+test("a lock naming a worker that is gone is reclaimed at once", async () => {
+  const { dir, dbPath } = fixture("deadlock");
+  const lockPath = join(dir, ".tagger.lock");
+  const calls = stubModel();
+  try {
+    // A real process that has already exited, so the probe is the real one:
+    // `spawnSync` reaps it, and its pid is gone by the time this returns.
+    const gone = spawnSync(process.execPath, ["-e", "process.exit(0)"], { encoding: "utf8" });
+    assert.equal(gone.status, 0, "the fixture process ran");
+    writeFileSync(lockPath, JSON.stringify({ pid: gone.pid, startedAt: new Date().toISOString() }));
+
+    const result = await runOfflineTagWorker(opts(dbPath));
+    assert.equal(result.processed, 2, "the run proceeded past the dead worker's lock");
+    assert.equal(calls.length, 1, "and spent its model call on the queue");
+    assert.equal(existsSync(lockPath), false, "the lock it took is released on the way out");
+  } finally {
+    globalThis.fetch = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock naming a live worker is still refused", async () => {
+  const { dir, dbPath } = fixture("livelock");
+  const lockPath = join(dir, ".tagger.lock");
+  const calls = stubModel();
+  const held = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
+  try {
+    writeFileSync(lockPath, held);
+    await assert.rejects(() => runOfflineTagWorker(opts(dbPath)), /lock file is fresh/);
+    assert.equal(calls.length, 0, "no model call was spent");
+    assert.equal(readFileSync(lockPath, "utf8"), held, "the live worker's lock is left alone");
+  } finally {
+    globalThis.fetch = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A payload no pid can be read out of keeps the age rule: a truncated write or a
+// hand-made file is not evidence that the worker holding it is gone.
+test("a lock holding no pid keeps the age rule", async () => {
+  const { dir, dbPath } = fixture("garbagelock");
+  const lockPath = join(dir, ".tagger.lock");
+  const calls = stubModel();
+  try {
+    writeFileSync(lockPath, "not a pid");
+    await assert.rejects(() => runOfflineTagWorker(opts(dbPath)), /lock file is fresh/);
+    assert.equal(calls.length, 0);
+    assert.equal(existsSync(lockPath), true, "the unreadable lock is kept, not deleted");
   } finally {
     globalThis.fetch = original;
     rmSync(dir, { recursive: true, force: true });
