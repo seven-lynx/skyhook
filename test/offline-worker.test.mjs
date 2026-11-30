@@ -6,6 +6,11 @@
  * is *recorded as such*. Without that record a requeue re-selects it every
  * pass, so the tail never reaches zero (#19) — the failure this file exists to
  * keep out. The model is a stubbed `fetch`; the DB is a temp directory.
+ *
+ * The failure side is the other half: a retry has to find the failures *any*
+ * pass recorded (`task:<key>:failed` from a gap task, not only `llm:failed`),
+ * and the reported count is the outstanding markers rather than a tally that
+ * can only grow (#86, #87).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -87,6 +92,36 @@ function tagCount(dbPath, id) {
   } finally { db.close(); }
 }
 
+/** Plant the markers a pass wrote before this run, as the catch block writes
+ *  them: `<source>:failed`, where a gap task's source is `task:<key>`. */
+function seedMarkers(dbPath, pairs) {
+  const db = new Database(dbPath);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS local_url_tagged_by (
+      url_id TEXT NOT NULL, model_source TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (url_id, model_source))`);
+    const insert = db.prepare("INSERT OR IGNORE INTO local_url_tagged_by (url_id, model_source) VALUES (?, ?)");
+    for (const [id, source] of pairs) insert.run(id, source);
+  } finally { db.close(); }
+}
+
+/** Fails at once. A TimeoutError is the one case `callLLM` does not retry with
+ *  exponential backoff, so a test does not spend 30 s asleep. */
+function failingModel() {
+  globalThis.fetch = async () => {
+    const err = new Error("timed out waiting for the model");
+    err.name = "TimeoutError";
+    throw err;
+  };
+}
+
+function checkpointFailed(dbPath) {
+  const db = new Database(dbPath);
+  try {
+    return db.prepare("SELECT total_failed FROM local_tagging_progress WHERE id = 1").get().total_failed;
+  } finally { db.close(); }
+}
+
 const original = globalThis.fetch;
 
 test("an answered URL with no tag is recorded, not left for the next pass", async () => {
@@ -151,6 +186,56 @@ test("--max bounds this run, not the lifetime checkpoint", async () => {
     assert.equal(bounded.processed, 1001, "the checkpoint still advances by what the run did");
     assert.equal(calls.length, before + 1, "exactly one model call");
     assert.match(calls[calls.length - 1], /d\.example\/w/, "the run took the queued URL, not the checkpoint");
+  } finally {
+    globalThis.fetch = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #86: the Retry card runs `tag --retry-failed` with no `--task`, and its select
+// matched only `llm:failed`. A gap task records `task:<key>:failed`, so the card
+// selected zero rows and the job exited 0 having done nothing — the failure the
+// button promised to retry sat there while the count stayed up.
+test("--retry-failed selects a gap task's failures, not only the base pass's", async () => {
+  const { dir, dbPath } = fixture("gapretry");
+  const calls = stubModel();
+  try {
+    seedMarkers(dbPath, [["u1", "task:fill-category:failed"], ["u2", `${SOURCE}:failed`]]);
+    const run = await runOfflineTagWorker({ ...opts(dbPath), retryFailed: true });
+
+    assert.equal(calls.length, 1, "one batch carrying both failed rows");
+    assert.match(calls[0], /a\.example\/x/, "the gap task's failure is retried");
+    assert.match(calls[0], /b\.example\/y/, "and so is the base pass's");
+    assert.equal(run.processedThisRun, 2);
+    assert.deepEqual(markers(dbPath), {
+      u1: [SOURCE],
+      u2: [SOURCE, `${SOURCE}:no-tags`],
+    }, "a successful answer clears the marker, whichever source wrote it");
+    assert.equal(run.failed, 0, "nothing is still owed");
+    assert.equal(checkpointFailed(dbPath), 0, "and the checkpoint agrees, so the card can clear");
+  } finally {
+    globalThis.fetch = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #87: the count was `totalFailed += urls.length` over a value seeded from the
+// checkpoint. A requeue re-offers the rows a batch just failed on, so a dead
+// endpoint made the loop charge five failed attempts over two URLs to a count of
+// ten markers that numbered two — and a retry that succeeded could not lower it.
+test("the failed count is the outstanding failures, not a running tally", async () => {
+  const { dir, dbPath } = fixture("failcount");
+  try {
+    failingModel();
+    const failed = await runOfflineTagWorker({ ...opts(dbPath), requeueUntagged: true });
+    assert.equal(failed.failed, 2, "two URLs failed, however often the batch was retried");
+    assert.equal(checkpointFailed(dbPath), 2, "the checkpoint carries that same number");
+
+    stubModel();
+    const retried = await runOfflineTagWorker({ ...opts(dbPath), retryFailed: true });
+    assert.equal(retried.processedThisRun, 2, "the retry took both failures");
+    assert.equal(retried.failed, 0, "a successful retry clears the count");
+    assert.equal(checkpointFailed(dbPath), 0);
   } finally {
     globalThis.fetch = original;
     rmSync(dir, { recursive: true, force: true });

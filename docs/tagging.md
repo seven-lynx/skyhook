@@ -311,6 +311,9 @@ Task fields: `key`, `label`, `promptFile` (with a `## System Prompt` section),
   and the task's own one-line description, offering the same model list and asking for **Min tags**
   only where the task takes one. Confirming starts the same job the toolbar would.
 - **CLI** — `skyhook tag --task fill-category [--model NAME] [--provider NAME] [--min-tags N] [--eject]`
+- **Retrying its failures** — `skyhook tag --task <key> --retry-failed` re-runs only the
+  rows that task failed on, with the task's own prompt. Without `--task`, `--retry-failed`
+  picks those rows up too, but runs the base tagging pass on them.
 - **API** — `GET /api/tagging/tasks` (task list), `GET /api/tagging/models`
   (installed models), `GET /api/tagging/missing` (counts),
   `POST /api/tagging/run { task, model?, provider?, minTags? }`, and

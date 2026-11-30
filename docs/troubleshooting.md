@@ -125,16 +125,22 @@ skyhook tag --reask-no-tags
 
 **Symptom** — the status payload reports failed rows that a normal run never picks up.
 
-**Cause** — a failed batch writes `modelSource:failed`, and the ordinary queue excludes
+**Cause** — a failed batch writes `<source>:failed`, and the ordinary queue excludes
 both the base source and the `:failed` variant. Before v0.4.2 nothing re-selected them.
+A gap task's source is `task:<key>`, so its failures land as `task:<key>:failed`;
+`--retry-failed` selects every `:failed` marker, whichever pass wrote it.
 
 **Command**
 
 ```bash
-skyhook tag --retry-failed
+skyhook tag --retry-failed                        # every outstanding failure, retried by the base pass
+skyhook tag --task fill-category --retry-failed    # that task's failures, retried by the task itself
 ```
 
-A successful retry deletes that row's `:failed` marker, so the count can go down.
+Any successful answer deletes the row's `:failed` markers, so the count — and the GUI's
+**Retry N failed** card — goes down. With no `--task` a gap task's failure is retried by
+the base pass, which is a full tagging pass; name the task when the gap prompt is what
+should run again.
 
 ## An upload is rejected by the database
 

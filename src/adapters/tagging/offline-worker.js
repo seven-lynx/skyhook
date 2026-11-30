@@ -303,7 +303,9 @@ export async function runOfflineTagWorker(opts = {}) {
   const reprocess = mode === "retag-add" || mode === "retag-replace" || (taskActive && task.reprocess === true);
 
   // Row selection. Four mutually exclusive selects beyond the default queue:
-  //   --retry-failed      only the rows a failed batch marked `:failed`
+  //   --retry-failed      only the rows a failed batch marked `:failed` - any
+  //                       source, base pass or gap task (the task's own source
+  //                       when `--task` names one)
   //   --requeue-untagged  rows with zero tags that the model has not yet been
   //                       asked about and given up on (`:no-tags`)
   //   --reask-no-tags     only the rows it has (`:no-tags`), which is how a
@@ -311,7 +313,8 @@ export async function runOfflineTagWorker(opts = {}) {
   //                       every pass
   // A URL the model answers with no surviving tag gets two markers: the plain
   // one (so the answer counts as work) and `:no-tags` (so the queue stops
-  // offering it). The marker rows are read, never deleted: resume survives.
+  // offering it). Those marker rows are read, never deleted: resume survives.
+  // `:failed` is the one marker that is cleared, by the answer that clears it.
   const failedSource = `${resolvedModelSource}:failed`;
   const noTagSource = `${resolvedModelSource}:no-tags`;
   const hasQuality = !!db.prepare(
@@ -326,7 +329,15 @@ export async function runOfflineTagWorker(opts = {}) {
     taggedFilter = `AND u.id NOT IN (SELECT url_id FROM local_url_tags)
       AND u.id NOT IN (SELECT url_id FROM local_url_tagged_by WHERE model_source = '${noTagSource}')`;
   } else if (retryFailed) {
-    taggedFilter = `AND u.id IN (SELECT url_id FROM local_url_tagged_by WHERE model_source = '${failedSource}')`;
+    // Any `:failed` marker, not just this pass's own source. A gap task records
+    // `task:<key>:failed` (tasks.js resumeSource), and the GUI's Retry card
+    // sends no --task, so a source-scoped select matched zero rows while the
+    // failure count stayed up: the job then "succeeded" having done nothing
+    // (#86). A named task still retries only its own failures, because running
+    // a category pass over a base-pass failure is work nobody asked for.
+    taggedFilter = taskActive
+      ? `AND u.id IN (SELECT url_id FROM local_url_tagged_by WHERE model_source = '${failedSource}')`
+      : `AND u.id IN (SELECT url_id FROM local_url_tagged_by WHERE model_source LIKE '%:failed')`;
   } else if (reprocess) {
     taggedFilter = "";
   } else {
@@ -367,7 +378,14 @@ export async function runOfflineTagWorker(opts = {}) {
 
   const insertTag = db.prepare(`INSERT OR IGNORE INTO local_url_tags (url_id, tag_slug, confidence, source) VALUES (?, ?, ?, ?)`);
   const insertTaggedBy = db.prepare(`INSERT OR IGNORE INTO local_url_tagged_by (url_id, model_source) VALUES (?, ?)`);
-  const deleteTaggedBy = db.prepare(`DELETE FROM local_url_tagged_by WHERE url_id = ? AND model_source = ?`);
+  // Any `:failed` marker for this row, whatever wrote it: a row the model has
+  // now answered has no outstanding failure, and a marker left behind is what
+  // held the failed count - and the Retry card - up forever (#87).
+  const deleteFailedMarkers = db.prepare(`DELETE FROM local_url_tagged_by WHERE url_id = ? AND model_source LIKE '%:failed'`);
+  const countFailedMarkersStmt = db.prepare(
+    `SELECT COUNT(DISTINCT url_id) AS c FROM local_url_tagged_by WHERE model_source LIKE '%:failed'`,
+  );
+  const countFailedMarkers = () => countFailedMarkersStmt.get().c;
   const deleteTagsFor = db.prepare(`DELETE FROM local_url_tags WHERE url_id = ? AND source = ?`);
   const insertAttr = db.prepare(`INSERT OR REPLACE INTO local_url_attributes (url_id, audience_level, content_type, depth, tone, is_news, confidence) VALUES (?, ?, ?, ?, ?, ?, ?)`);
   // Targeted attribute writes so gap-fill tasks don't clobber each other's
@@ -397,7 +415,12 @@ export async function runOfflineTagWorker(opts = {}) {
   }
 
   let totalProcessed = cp.total_processed;
-  let totalFailed = cp.total_failed;
+  // Outstanding failures, read from the markers instead of accumulated. A
+  // lifetime tally could only ever go up: `--requeue-untagged` and
+  // `--retry-failed` re-offer rows a batch just failed on, so a broken endpoint
+  // charged five failed attempts over `n` URLs to a count of `5n` markers that
+  // never numbered `5n`, and a successful retry could not move it back (#87).
+  let totalFailed = countFailedMarkers();
   let totalSkipped = cp.total_skipped;
   let ratePerHour = cp.rate_per_hour ?? null;
   // What *this run* has processed. `--max` used to be compared against `totalProcessed`, which is
@@ -413,7 +436,7 @@ export async function runOfflineTagWorker(opts = {}) {
   console.log(`\nOffline tagging worker`);
   console.log(`  mode: ${mode}  model: ${model}  source: ${modelSource}`);
   console.log(`  remaining: ${totalRemaining.toLocaleString()} / ${totalEligible.toLocaleString()} eligible`);
-  console.log(`  checkpoint: ${totalProcessed.toLocaleString()} processed, ${totalFailed.toLocaleString()} failed\n`);
+  console.log(`  checkpoint: ${totalProcessed.toLocaleString()} processed, ${totalFailed.toLocaleString()} failed and still owed\n`);
 
   updateProgress.run(tier, cp.last_url_id ?? null, totalProcessed, totalFailed, totalSkipped, ratePerHour);
 
@@ -435,7 +458,10 @@ export async function runOfflineTagWorker(opts = {}) {
 
     const limit = max ? Math.min(batchSize, max - runProcessed) : batchSize;
     const urls = db.prepare(`${reaskNoTags ? urlQuery(askedFilter()) : urlQuery()} LIMIT ${limit}`).all();
-    if (urls.length === 0) { console.log("\n[ok] No more URLs to process."); break; }
+    if (urls.length === 0) {
+      console.log(retryFailed ? "\n[ok] No failed rows to retry." : "\n[ok] No more URLs to process.");
+      break;
+    }
 
     const batchStart = Date.now();
     batchCount++;
@@ -465,6 +491,7 @@ export async function runOfflineTagWorker(opts = {}) {
         }
       }
 
+      let clearedFailures = 0;
       db.transaction(() => {
         if (mode === "retag-replace") {
           for (const idx of answered) deleteTagsFor.run(urls[idx].id, resolvedModelSource);
@@ -474,9 +501,9 @@ export async function runOfflineTagWorker(opts = {}) {
           insertTaggedBy.run(u.id, resolvedModelSource);
           if (empty.has(idx)) insertTaggedBy.run(u.id, noTagSource);
           if (reaskNoTags) asked.add(u.id);
-          // A successful retry must clear its failure marker, or the failure
-          // counts can only ever go up.
-          if (retryFailed) deleteTaggedBy.run(u.id, failedSource);
+          // A row the model has answered has no outstanding failure, whichever
+          // pass answered it and whichever source wrote the marker.
+          clearedFailures += deleteFailedMarkers.run(u.id).changes;
         }
         if (taskActive) {
           // Task-specific write logic.
@@ -544,6 +571,9 @@ export async function runOfflineTagWorker(opts = {}) {
           }
         }
       })();
+      // Only re-read the count when a marker actually went away: the LIKE scan
+      // is a table scan, and the common batch clears nothing.
+      if (clearedFailures > 0) totalFailed = countFailedMarkers();
 
       consecutiveFailures = 0;
       // Count what the model actually answered, not what the batch asked for:
@@ -582,7 +612,7 @@ export async function runOfflineTagWorker(opts = {}) {
       db.transaction(() => {
         for (const u of urls) insertTaggedBy.run(u.id, `${resolvedModelSource}:failed`);
       })();
-      totalFailed += urls.length;
+      totalFailed = countFailedMarkers();
       totalSkipped += urls.length;
       totalProcessed += urls.length;
       runProcessed += urls.length;
