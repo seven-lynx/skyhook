@@ -878,7 +878,7 @@ test("guard: the dist rule refuses a build that would ship a runtime it cannot r
  * in a file the user can open. The renderer is deliberately absent: the updater is
  * Rust-side, so the capability allow-list gains nothing for it.
  */
-const UPDATE_PHASES = ["checking", "up-to-date", "downloading", "installing", "failed"];
+const UPDATE_PHASES = ["checking", "up-to-date", "downloading", "installing", "failed", "half-install"];
 
 function updaterWiring({ tauriConf, mainRs, distScript, latestScript, ciYaml }) {
   const updater = tauriConf.plugins?.updater ?? {};
@@ -1054,6 +1054,129 @@ test("guard: the updater rule refuses each way an installed copy would stop upda
   const noNotice = base.mainRs.replace("fn open_notice(", "fn unused_notice(");
   assert.notEqual(noNotice, base.mainRs, "main.rs still answers a manual check");
   assert.equal(wiring({ mainRs: noNotice }).manualAnswered, false);
+});
+
+/**
+ * The half-install (#84): one file, two halves, and either half alone is silent.
+ *
+ * The stager writes the version of the tree it packaged into `SIDECAR-RUNTIME.json`; the shell
+ * reads that same key out of that same file, compares it with its own and says so when the two
+ * disagree. A stamp nothing reads says nothing, and a read of a key nobody writes is `None` for
+ * ever — which is exactly a half-install that stays quiet, the state a 0.6.0 installer left when
+ * it was run over a 0.4.3 copy. The rule is also advisory by construction: the phase is
+ * recorded, a window says it, and `spawn_sidecar` starts the sidecar anyway (D3), because an old
+ * dashboard still serves and a dead icon explains nothing.
+ */
+const RUNTIME_MARKER = "SIDECAR-RUNTIME.json";
+const STAGE_VERSION_KEY = "skyhook";
+
+function halfInstallWiring({ stageScript, mainRs }) {
+  const spawnAt = mainRs.indexOf("fn spawn_sidecar(");
+  const spawn = spawnAt < 0 ? "" : mainRs.slice(spawnAt, mainRs.indexOf("\n}\n", spawnAt));
+  return {
+    stagerStampsTheCopy:
+      stageScript.includes(`skyhook: staged.version`)
+      && /const staged = JSON\.parse\(readFileSync\(join\(APP_DIR, "package\.json"\)/.test(stageScript),
+    stagerWritesMarker: stageScript.includes(`"${RUNTIME_MARKER}"`),
+    shellReadsMarker: /plain_path\(&dir\)\s*\.join\("app"\)\s*\.join\("SIDECAR-RUNTIME\.json"\)/.test(mainRs),
+    shellReadsTheSameKey: mainRs.includes(`stamp.get("${STAGE_VERSION_KEY}")?.as_str()`),
+    shellComparesOwnVersion:
+      mainRs.includes("let current = app.package_info().version.to_string();")
+      && mainRs.includes(".filter(|staged| staged != &current)"),
+    phaseRecorded:
+      UPDATE_PHASES.includes("half-install")
+      && mainRs.includes('note_update(app, "half-install", current, Some(staged), &message);'),
+    noticeShown: /open_notice\(\s*app,\s*"The app files did not update with Skyhook",/.test(mainRs),
+    // D3: said, not fatal. The call returns `()` in `spawn_sidecar` and comes before the
+    // command is built, so the sidecar is started by the same function whatever it said.
+    advisoryOnly:
+      spawn.includes("note_half_install(app, &current, &staged);")
+      && spawn.indexOf("note_half_install(app, &current, &staged);") < spawn.indexOf("let builder"),
+  };
+}
+
+function halfInstallInputs() {
+  return {
+    stageScript: readFileSync(stageScript, "utf8"),
+    mainRs: readFileSync(shellMain, "utf8"),
+  };
+}
+
+test("guard: a half-install is stamped by the stager, read by the shell and said once", () => {
+  assert.deepEqual(
+    halfInstallWiring(halfInstallInputs()),
+    {
+      stagerStampsTheCopy: true,
+      stagerWritesMarker: true,
+      shellReadsMarker: true,
+      shellReadsTheSameKey: true,
+      shellComparesOwnVersion: true,
+      phaseRecorded: true,
+      noticeShown: true,
+      advisoryOnly: true,
+    },
+    "the tree's version is written by the staging script and compared by the shell",
+  );
+});
+
+test("guard: the half-install rule refuses a stamp with no reader and a read with no stamp", () => {
+  const base = halfInstallInputs();
+  const wiring = (changes) => halfInstallWiring({ ...base, ...changes });
+
+  // 1. The tree ships with nothing beside it saying which version it is — the state #84 was
+  // opened in, where the only version in the install belongs to the shell.
+  const noStamp = base.stageScript.replace(", skyhook: staged.version", "");
+  assert.notEqual(noStamp, base.stageScript, "the stager still stamps the tree's version");
+  assert.equal(wiring({ stageScript: noStamp }).stagerStampsTheCopy, false);
+
+  // 2. The stamp is the *source* tree's version rather than the copy's, so a build from a
+  // checkout whose `dist/` was left behind stamps a version nothing in the installer has.
+  const wrongCopy = base.stageScript.replace('join(APP_DIR, "package.json")', 'join(ROOT, "package.json")');
+  assert.notEqual(wrongCopy, base.stageScript, "the stager still reads the staged manifest");
+  assert.equal(wiring({ stageScript: wrongCopy }).stagerStampsTheCopy, false);
+
+  // 3. The marker is read from somewhere else, or not at all.
+  const otherFile = base.mainRs.replace('.join("SIDECAR-RUNTIME.json")', '.join("SIDECAR-RUNTIME.txt")');
+  assert.notEqual(otherFile, base.mainRs, "the shell still reads the staged marker");
+  assert.equal(wiring({ mainRs: otherFile }).shellReadsMarker, false);
+
+  // 4. The key is renamed on the reading side only, which is a read that is `None` for ever —
+  // the quiet half-install this rule exists for.
+  const otherKey = base.mainRs.replace('.get("skyhook")?.as_str()', '.get("version")?.as_str()');
+  assert.notEqual(otherKey, base.mainRs, "the shell still reads the key the stager writes");
+  assert.equal(wiring({ mainRs: otherKey }).shellReadsTheSameKey, false);
+
+  // 5. The shell reads the stamp and compares it with nothing, so a disagreement is data in a
+  // variable. `false` stands in for any condition that is not the version comparison.
+  const noCompare = base.mainRs.replace(".filter(|staged| staged != &current)", ".filter(|_| false)");
+  assert.notEqual(noCompare, base.mainRs, "the shell still compares the two versions");
+  assert.equal(wiring({ mainRs: noCompare }).shellComparesOwnVersion, false);
+
+  // 6. The mismatch is noticed and not written down: one window the user clicks away is the
+  // report this issue opened with, and the next launch says nothing either.
+  const noRecord = base.mainRs.replace(
+    'note_update(app, "half-install", current, Some(staged), &message);',
+    "",
+  );
+  assert.notEqual(noRecord, base.mainRs, "main.rs still records the phase");
+  assert.equal(wiring({ mainRs: noRecord }).phaseRecorded, false);
+
+  // 7. The phase lands in the file and nowhere a person looks: a release build has no console.
+  const noNotice = base.mainRs.replace(
+    '"The app files did not update with Skyhook"',
+    '"Staged tree mismatch"',
+  );
+  assert.notEqual(noNotice, base.mainRs, "the half-install still has its own heading");
+  assert.equal(wiring({ mainRs: noNotice }).noticeShown, false);
+
+  // 8. The launch refuses instead of continuing (D3): an old dashboard is still a dashboard,
+  // and a dead icon with an update record nobody can reach is the worse failure.
+  const refuses = base.mainRs.replace(
+    "note_half_install(app, &current, &staged);",
+    'return Err("the app tree did not follow the shell".into());',
+  );
+  assert.notEqual(refuses, base.mainRs, "spawn_sidecar still calls the check");
+  assert.equal(wiring({ mainRs: refuses }).advisoryOnly, false);
 });
 
 /**

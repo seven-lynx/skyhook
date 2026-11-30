@@ -151,10 +151,16 @@ after the window is up, so a download never delays the dashboard.
   off on an air-gapped box: no request is made, and *Check for updates now* stays available when you
   do want one.
 - **Where it is written down.** Every step lands in `update.status.json` beside that file — one of
-  `checking`, `up-to-date`, `downloading`, `installing`, `failed`, with both versions, a timestamp
-  and the message. A release build has no console to print to, and Windows ends the app the moment
-  the installer starts, so `installing` is written *before* the hand-over: it is the line that proves
-  an update left, and the next launch's `up-to-date` is what proves it arrived.
+  `checking`, `up-to-date`, `downloading`, `installing`, `failed`, `half-install`, with both versions,
+  a timestamp and the message. A release build has no console to print to, and Windows ends the app
+  the moment the installer starts, so `installing` is written *before* the hand-over: it is the line
+  that proves an update left, and the next launch's `up-to-date` is what proves it arrived.
+- **A half-install.** An installer whose copy half-failed leaves the new `skyhook.exe` running the
+  older dashboard, and neither *About* nor `up-to-date` can tell — both read the shell. The stager
+  stamps the version of the app tree it packaged into `app\SIDECAR-RUNTIME.json`, the shell compares
+  it with its own at launch, and a mismatch is recorded as `half-install` and said in the window below
+  before the app carries on. It is a report, not a repair: run the current installer from the release
+  page and both halves are replaced.
 - **What the window says.** The launch check stays quiet — it leaves the file and nothing else.
   *Check for updates now* answers in a small window of its own: up to date, the version it found, or
   the error the channel gave. *Open data folder* opens the directory holding the record.

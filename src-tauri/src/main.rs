@@ -192,6 +192,23 @@ fn bundled_runtime() -> Option<PathBuf> {
     exe.exists().then_some(exe)
 }
 
+/// The version the packaged app tree was staged from, when the installer shipped one.
+///
+/// `scripts/stage-desktop-app.mjs` writes it into `SIDECAR-RUNTIME.json` beside the runtime
+/// that staged the tree, and the tree is the only packaged thing with no version next to it
+/// (#84). Every way this reads nothing — a checkout with no `app/` folder, an installer from
+/// before the key existed, a tree somebody unpacked by hand — is `None`, which says "not
+/// known", never "wrong": an advisory stamp must not turn a working install into a warning.
+fn staged_app_version(app: &AppHandle) -> Option<String> {
+    let dir = app.path().resource_dir().ok()?;
+    let file = plain_path(&dir)
+        .join("app")
+        .join("SIDECAR-RUNTIME.json");
+    let text = fs::read_to_string(&file).ok()?;
+    let stamp: Value = serde_json::from_str(&text).ok()?;
+    stamp.get("skyhook")?.as_str().map(str::to_string)
+}
+
 /// Start the sidecar and wait for its handshake line.
 ///
 /// A development build runs the machine's `node` on the checkout's script; an installed
@@ -212,6 +229,15 @@ async fn spawn_sidecar(app: &AppHandle, token: &str) -> Result<(CommandChild, Si
 
     let script = sidecar_script(app);
     let runtime = bundled_runtime();
+
+    // An update that replaced the shell but not the app tree beside it still serves — the
+    // sidecar is a Node child either way — so a mismatch is said and the launch continues
+    // (#84, D3). Exiting here would turn an install that works into one that starts nothing,
+    // which is the worse of the two failures and the one the user cannot diagnose.
+    let current = app.package_info().version.to_string();
+    if let Some(staged) = staged_app_version(app).filter(|staged| staged != &current) {
+        note_half_install(app, &current, &staged);
+    }
 
     // An installed copy may only run the runtime it shipped (DC6): no sidecar beside the
     // exe in a release build is a broken install, not an invitation to use the user's Node.
@@ -503,7 +529,8 @@ fn update_status_file(app: &AppHandle) -> Option<PathBuf> {
 /// One file rewritten per step, not an append-only log: the question a person has is what
 /// happened *last* ("failed: 404 from the endpoint"), and a record that grows without bound
 /// on a box nobody looks at is a leak. `phase` is one of `checking`, `up-to-date`,
-/// `downloading`, `installing`, `failed`; `to` is the version on offer, when there is one.
+/// `downloading`, `installing`, `failed`, `half-install`; `to` is the version on offer — the
+/// tree's own version, in the last case, which is the one that disagrees with this shell.
 fn note_update(app: &AppHandle, phase: &str, from: &str, to: Option<&str>, message: &str) {
     eprintln!("update[{phase}]: {message}");
     let Some(file) = update_status_file(app) else {
@@ -527,6 +554,29 @@ fn note_update(app: &AppHandle, phase: &str, from: &str, to: Option<&str>, messa
     if let Err(err) = fs::write(&file, body) {
         eprintln!("update: {}: {err}", file.display());
     }
+}
+
+/// Say when this shell and the app tree it runs came from different versions (#84).
+///
+/// A half-install is the one failure the update story cannot see on its own: *About* reads the
+/// shell, `up-to-date` compares the shell, and the window is rendered from a tree nobody
+/// checked — so an NSIS copy that kept a file in use (`app\` in place, `skyhook.exe`
+/// replaced) reads as a finished update. This records the phase and answers in the same
+/// notice window a failed update uses; `spawn_sidecar` starts the sidecar regardless (D3),
+/// because an old dashboard is still a dashboard and a dead icon explains nothing.
+fn note_half_install(app: &AppHandle, current: &str, staged: &str) {
+    let message = format!("the app files are {staged} and this shell is {current}");
+    note_update(app, "half-install", current, Some(staged), &message);
+    open_notice(
+        app,
+        "The app files did not update with Skyhook",
+        &format!(
+            "This Skyhook is {current}, and the application it runs is {staged}.\n\n\
+             The app still starts, so nothing is lost — but a fix or a new command may be \
+             missing from the window, because the dashboard is drawn by the older tree.\n\n\
+             Running the current installer from the release page replaces both halves."
+        ),
+    );
 }
 
 /// `2026-11-29T13:41:07Z` from a clock reading — no crate for six lines of arithmetic.
