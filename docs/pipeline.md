@@ -73,7 +73,7 @@ skyhook pull --max 500          # stop after N new rows
 skyhook tag                     # first pass: tag untagged URLs
 skyhook tag --mode retag-add    # second pass: add more tags to already-tagged URLs
 skyhook tag --mode retag-replace # second pass: replace existing tags
-skyhook tag --retry-failed      # re-select only the rows a failed batch stranded
+skyhook tag --retry-failed      # re-select every row a batch failed, base pass or gap task
 skyhook tag --requeue-untagged  # re-select URLs with zero tags it has not given up on (skips junk)
 skyhook tag --reask-no-tags     # put the URLs it did give up on back to the model, once
 skyhook tag --task fill-category # targeted gap-filling pass (see tagging.md)
@@ -138,7 +138,8 @@ Built in, so a config with no `jobs` block still gets them:
 | Retry N failed | `tag-retry-failed` | `skyhook tag --retry-failed` |
 | Tag URLs with no tags | `tag-untagged` | `skyhook tag --requeue-untagged` |
 
-The first also appears automatically whenever the status payload reports failures.
+The first also appears automatically whenever the status payload reports failures, and it covers
+what a gap task recorded (`task:<key>:failed`) as well as the base pass's failures.
 
 A job is treated as an **LLM job** (only one may run at a time, because they share one
 model endpoint) when its command array contains `tag`, or when it sets `"llm": true`.
