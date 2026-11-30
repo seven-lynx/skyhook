@@ -2,16 +2,20 @@
   <!--
     Skyhook — the mark.
 
-    A hoist seen head-on: the cable, the ring it hangs from with a gap where the cable enters, and
-    the payload inside. Monoline at 7/96 so it survives a 22 px header slot, and drawn on nothing so
-    the same file works on the dark console, on a light splash, and in the installer.
+    A crane hook seen head-on: a cable from the upper left feeding a thick bowl whose tip curls up
+    to the right and leaves the throat open. Drawn on nothing, so the same file works on the dark
+    console, on a light splash, and in the installer.
 
-    Stroke is the ice brand token (#cfe3ef) and the payload the accent token (#6cb6ff): the two
-    colours the interface already uses for "the thing you act on".
+    The cable is the accent token (#6cb6ff) and the hook the ice token (#cfe3ef) — the two colours
+    the interface already uses for "the thing you act on". 12.5/96 is deliberate: at a 24 px taskbar
+    tile that is a ~3 px stroke, where the previous 7/96 monoline collapsed to a hairline. The mark
+    fills 68% of the box, which leaves the padding a rounded plate wants.
+
+    The cable meets the bowl at the arc's 225deg start point, along that point's tangent, so the
+    round caps hide the joint and the two strokes read as one object.
   -->
-  <g stroke="#cfe3ef" stroke-width="7" stroke-linecap="round">
-    <path d="M48 7V24" />
-    <path d="M59.3 28.2A30 30 0 1 1 36.7 28.2" />
+  <g stroke-linecap="round">
+    <path d="M18.53 15.62 L42.53 39.62" stroke="#6cb6ff" stroke-width="8" />
+    <path d="M42.53 39.62 A20 20 0 1 0 73.7 59.47" stroke="#cfe3ef" stroke-width="12.5" />
   </g>
-  <circle cx="48" cy="56" r="8" fill="#6cb6ff" />
 </svg>

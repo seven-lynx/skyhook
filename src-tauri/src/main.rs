@@ -743,7 +743,7 @@ fn open_dashboard(app: &AppHandle, base_url: &str, token: &str) -> Result<(), St
     let home_host = url.host_str().map(str::to_string);
     let home_port = url.port_or_known_default();
     let opener = app.clone();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("Skyhook")
         .inner_size(1440.0, 900.0)
         .min_inner_size(720.0, 520.0)
@@ -761,9 +761,15 @@ fn open_dashboard(app: &AppHandle, base_url: &str, token: &str) -> Result<(), St
                 }
             }
             false
-        })
-        .build()
-        .map_err(|err| err.to_string())?;
+        });
+    // On Windows the default window icon is read from the exe's own resource, and the taskbar keeps
+    // whatever bitmap it drew for this window's identity first. Setting the icon on the builder puts
+    // a fresh handle on the window at creation instead of leaving it to the shell, which is what a
+    // replaced `icon.ico` needs in order to actually appear.
+    if let Some(icon) = app.default_window_icon().cloned() {
+        window = window.icon(icon).map_err(|err| err.to_string())?;
+    }
+    window.build().map_err(|err| err.to_string())?;
     Ok(())
 }
 

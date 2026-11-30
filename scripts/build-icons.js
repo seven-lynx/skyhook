@@ -7,6 +7,7 @@
  *          src/gui/icons/icon-512.png
  *          src/gui/icons/maskable-512.png  (PWA splash — logo with safe-area padding)
  *          src/gui/icons/logo-96.png       (the header logo — the only derivative that keeps alpha)
+ *          src/gui/icons/logo.svg          (the master itself, served for the browser tab)
  *          docs/skyhook-logo-512.png       (copy of the 512 variant for the README)
  *          skyhook-logo.png                (a 2000 px render of the SVG, for anything wanting raster)
  *
@@ -14,6 +15,11 @@
  * composited on the console's own `--bg` (a taskbar tile and a maskable icon need a plate), and
  * `logo-96` keeps its alpha so the mark sits on the command bar rather than on a coloured tile.
  * `iconPlan()` is that decision as data, and a test reads it without sharp.
+ *
+ * A plate that reaches the corners of its canvas is four square corners in a taskbar that rounds
+ * everything else, so the plate is a rounded rect and `radius` says by how much (`maskable` stays
+ * square: an OS mask crops it, and a transparent corner there is a white corner). The mask is real
+ * alpha, not paint — the ICO writer carries the same guarantee into the exe as an AND mask.
  *
  * The backdrop is **not** a literal here: it is `--bg` read out of `src/gui/styles.css`, which is
  * also what `manifest.webmanifest` and `index.html` carry. The palette used to live in two places —
@@ -43,14 +49,15 @@ const STYLE = join(ROOT, "src", "gui", "styles.css");
  * a decision a test can read, not a side effect of an `if` inside a build. `transparent` means the
  * derivative keeps the master's alpha; `false` means the mark is composited on the console's own
  * `--bg`, which is what a taskbar tile and a maskable icon need (a maskable icon must fill its safe
- * zone, and a light-theme tile with no plate is a mark floating on nothing).
+ * zone, and a light-theme tile with no plate is a mark floating on nothing). `radius` is the plate's
+ * corner radius as a fraction of the canvas — 0 is a square.
  */
 export function iconPlan() {
   return [
-    { name: "icon-192.png", canvas: 192, pad: 14, transparent: false },
-    { name: "icon-512.png", canvas: 512, pad: 36, transparent: false },
-    { name: "maskable-512.png", canvas: 512, pad: 102, transparent: false },
-    { name: "logo-96.png", canvas: 96, pad: 7, transparent: true },
+    { name: "icon-192.png", canvas: 192, pad: 10, transparent: false, radius: 0.22 },
+    { name: "icon-512.png", canvas: 512, pad: 26, transparent: false, radius: 0.22 },
+    { name: "maskable-512.png", canvas: 512, pad: 102, transparent: false, radius: 0 },
+    { name: "logo-96.png", canvas: 96, pad: 7, transparent: true, radius: 0 },
   ];
 }
 
@@ -92,22 +99,38 @@ async function build() {
   const load = (density) => sharp(SRC, { density });
 
   /**
-   * Composite the master on a square canvas, centered, with a uniform border.
-   * @param {{ name: string, canvas: number, pad: number, transparent: boolean }} spec
+   * The plate: a rounded rect in `--bg`, as an SVG so the corners are real alpha rather than paint.
+   * @param {number} canvas
+   * @param {number} radius  corner radius as a fraction of the canvas; 0 is a square
+   */
+  function plate(canvas, radius) {
+    return Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas}" height="${canvas}">` +
+        `<rect width="${canvas}" height="${canvas}" rx="${Math.round(canvas * radius)}" fill="${label}"/>` +
+        "</svg>",
+    );
+  }
+
+  /**
+   * Composite the master on a square canvas, centered, with a uniform border — on the plate, or on
+   * nothing for the derivatives that keep the master's alpha.
+   * @param {{ name: string, canvas: number, pad: number, transparent: boolean, radius: number }} spec
    */
   async function makeIcon(spec) {
-    const { name, canvas, pad, transparent } = spec;
+    const { name, canvas, pad, transparent, radius = 0 } = spec;
     const logoSize = canvas - pad * 2;
-    const background = transparent ? CLEAR : BACKDROP;
     const resized = await load(1500)
-      .resize(logoSize, logoSize, { fit: "contain", background })
+      .resize(logoSize, logoSize, { fit: "contain", background: CLEAR })
       .png()
       .toBuffer();
-    await sharp({ create: { width: canvas, height: canvas, channels: 4, background } })
-      .composite([{ input: resized, gravity: "center" }])
+    const layers = [{ input: resized, gravity: "center" }];
+    if (!transparent) layers.unshift({ input: plate(canvas, radius), left: 0, top: 0 });
+    await sharp({ create: { width: canvas, height: canvas, channels: 4, background: CLEAR } })
+      .composite(layers)
       .png({ compressionLevel: 9 })
       .toFile(join(ICON_DIR, name));
-    console.log(`✓ ${name} (${canvas}×${canvas}, ${transparent ? "alpha" : label} border=${pad}px)`);
+    const backdrop = transparent ? "alpha" : `${label} r=${Math.round(canvas * radius)}`;
+    console.log(`✓ ${name} (${canvas}×${canvas}, ${backdrop} border=${pad}px)`);
   }
 
   // The tracked PNG is a render of the tracked SVG, not a second source: anything that wants a
@@ -116,9 +139,15 @@ async function build() {
     .png({ compressionLevel: 9 }).toFile(SRC_PNG);
   console.log("✓ skyhook-logo.png (2000×2000, alpha)");
 
-  // Regular PWA icons: 7% padding on each side — logo covers the canvas with a small frame, so a
-  // splash screen never flashes white. Maskable takes 20%, the safe area OS crops respect.
+  // Regular PWA icons: ~5% padding on each side. The mark already carries its own 16% margin, so a
+  // wider plate border would leave a 24 px taskbar button drawing the hook inside two frames of
+  // nothing. Maskable takes 20%, the safe area OS crops respect.
   for (const spec of iconPlan()) await makeIcon(spec);
+
+  // The master itself ships too: a browser tab at 16 px is sharper as the vector than as a downscale
+  // of icon-192, and the file is 700 bytes where any PNG of the mark is tens of KB.
+  copyFileSync(SRC, join(ICON_DIR, "logo.svg"));
+  console.log("✓ logo.svg (the master, for the browser tab)");
 
   // Also keep a copy at the repo root for the README / docs.
   copyFileSync(join(ICON_DIR, "icon-512.png"), join(ROOT, "docs", "skyhook-logo-512.png"));

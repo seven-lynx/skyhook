@@ -72,11 +72,25 @@ test("the icon plan is the transparency decision, as data", () => {
   for (const spec of plan) {
     assert.match(spec.name, /\.png$/, `${spec.name} is not a png`);
     assert.ok(spec.canvas - spec.pad * 2 > 0, `${spec.name}'s border is wider than its canvas`);
+    assert.ok(spec.radius >= 0 && spec.radius <= 0.5, `${spec.name}'s plate radius is not a fraction`);
+    if (spec.transparent) assert.equal(spec.radius, 0, `${spec.name} keeps its alpha and has no plate`);
   }
+  // A maskable icon is cropped by the OS to its own shape: a transparent corner there is a white
+  // corner, which is the whole reason radius is a per-derivative number and not a constant.
+  assert.equal(plan.find((p) => p.name === "maskable-512.png").radius, 0, "the maskable plate must stay square");
   // The numbers live in the plan; a `makeIcon(192, 14, …)` back in the build would be a second copy.
   const script = readFileSync(join(root, "scripts", "build-icons.js"), "utf8");
   assert.match(script, /for \(const spec of iconPlan\(\)\)/, "the build does not read the plan");
   assert.doesNotMatch(script, /makeIcon\(\s*\d+\s*,/, "an icon is written outside the plan");
+});
+
+test("the served favicon is the master, not a second copy", () => {
+  const master = readFileSync(join(root, "skyhook-logo.svg"), "utf8");
+  assert.equal(readFileSync(join(guiDir, "icons", "logo.svg"), "utf8"), master,
+    "icons/logo.svg has drifted from skyhook-logo.svg — re-run scripts/build-icons.js");
+  assert.match(readFileSync(join(guiDir, "index.html"), "utf8"),
+    /rel="icon" type="image\/svg\+xml" href="\/icons\/logo\.svg"/,
+    "the document does not point at the vector mark");
 });
 
 /**
@@ -119,11 +133,56 @@ test("logo-96 keeps its alpha and the app icons keep their plate", {
 
   const backdrop = backdropFrom(css);
   const app = await read("icon-512.png");
-  for (const [x, y] of [[0, 0], [app.size - 1, app.size - 1]]) {
-    const corner = app.px(x, y);
-    assert.equal(corner[3], 255, "the app icon lost its plate");
-    assert.deepEqual(corner.slice(0, 3), [backdrop.r, backdrop.g, backdrop.b],
-      "the app icon's plate is not --bg");
+  // The plate is a rounded rect with real alpha in the corners: a taskbar tile with painted white
+  // corners is the bug this shape exists to stop, and it is invisible from the plan alone.
+  for (const [x, y] of [[0, 0], [app.size - 1, 0], [0, app.size - 1], [app.size - 1, app.size - 1]]) {
+    assert.equal(app.px(x, y)[3], 0, `the plate's corner is painted at (${x},${y})`);
   }
+  const edge = app.px(app.size >> 1, 2);
+  assert.equal(edge[3], 255, "the plate does not reach the edge of its canvas");
+  assert.deepEqual(edge.slice(0, 3), [backdrop.r, backdrop.g, backdrop.b], "the plate is not --bg");
   assert.ok(app.ink > app.area * 0.9, "the app icon is not covering its canvas");
+
+  // A maskable icon is cropped by the OS, so its plate has to fill the canvas corner to corner.
+  const maskable = await read("maskable-512.png");
+  for (const [x, y] of [[0, 0], [maskable.size - 1, maskable.size - 1]]) {
+    assert.equal(maskable.px(x, y)[3], 255, "a maskable icon with a see-through corner shows white");
+  }
+});
+
+/**
+ * The exe's icon, read as bytes. No sharp: a DIB entry is a header and rows, and the point of the
+ * test is that the *structure* is right — one 256 px PNG entry is what Windows then rescales for the
+ * 16 px title bar and the 24 px taskbar button, which is how a plate loses its corners to a scaler.
+ */
+test("the ICO carries every size the shell asks for, each with an AND mask", () => {
+  const ico = readFileSync(join(root, "src-tauri", "icons", "icon.ico"));
+  assert.equal(ico.readUInt16LE(0), 0, "reserved is not zero");
+  assert.equal(ico.readUInt16LE(2), 1, "the resource type is not icon");
+  const count = ico.readUInt16LE(4);
+  assert.ok(count >= 5, `a single-entry ICO is the bug; got ${count} entries`);
+
+  const sizes = [];
+  for (let i = 0; i < count; i++) {
+    const at = 6 + i * 16;
+    const width = ico.readUInt8(at) || 256; // a zero dimension means 256
+    assert.equal(ico.readUInt8(at + 1) || 256, width, "an entry is not square");
+    assert.equal(ico.readUInt16LE(at + 6), 32, "an entry is not 32 bits per pixel");
+    const length = ico.readUInt32LE(at + 8);
+    const offset = ico.readUInt32LE(at + 12);
+    assert.ok(offset + length <= ico.length, "an entry points past the end of the file");
+    sizes.push(width);
+    if (width === 256) continue; // the largest entry is a PNG, which carries its own alpha
+
+    const body = ico.subarray(offset, offset + length);
+    const header = body.readUInt32LE(0);
+    assert.equal(body.readInt32LE(4), width, "the DIB width disagrees with the directory");
+    assert.equal(body.readInt32LE(8), width * 2, "the DIB has no room for its mask rows");
+    const maskRow = ((width + 31) >> 5) << 2; // 1 bit per pixel, padded to 4 bytes
+    assert.equal(length, header + width * width * 4 + maskRow * width,
+      `the ${width}px entry has no AND mask`);
+  }
+  for (const size of [16, 24, 32, 48, 256]) {
+    assert.ok(sizes.includes(size), `no ${size}px entry — Windows will rescale something else`);
+  }
 });
