@@ -173,7 +173,7 @@ directory the shell was launched from.
 A consumer pins a **tag**, never a branch:
 
 ```json
-"skyhook": "github:seven-lynx/skyhook#v0.5.1"
+"skyhook": "github:seven-lynx/skyhook#v0.6.0"
 ```
 
 So the release is four steps in this order — a tag on a commit nobody can fetch is not a release:
@@ -182,8 +182,8 @@ So the release is four steps in this order — a tag on a commit nobody can fetc
 git checkout main
 git merge --ff-only <branch that tips the release line>   # never a plain merge on the release path
 git push origin main
-git tag -a v0.5.1 -m "v0.5.1 — connect a database from the CLI, and a grouped app menu"
-git push origin v0.5.1
+git tag -a vX.Y.Z -m "vX.Y.Z — what the release names"
+git push origin vX.Y.Z
 ```
 
 Release history is `CHANGELOG.md`, newest first: the release's own section is written in
@@ -199,19 +199,23 @@ guard had nothing to guard and a release attached nothing (#35). An installed co
 `releases/latest/download/latest.json`, so a Release without those three strands everyone who
 installed the previous version — build and sign first, upload second, announce last.
 
-The version lives in four places, and the first three must agree before the tag:
+The version lives in five places, and the first three must agree before the tag:
 `package.json`, the bundle `version` in `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`,
 which is compiled into the shell — the updater's up-to-date line prints
 `env!("CARGO_PKG_VERSION")`, so a stale copy tells a 0.5.0 user they are current at `0.4.2`
 (#56). `test/desktop-guard.test.mjs` compares those three, so a release bump that leaves one behind
 fails `npm test` — which leaves the fourth, the README **Status** line, to the plan gate's `W15`,
-read against `package.json`. The `CHANGELOG.md` entry for the version is written in the same commit.
+read against `package.json`. The fifth is the install pin every consumer copies: each
+`github:seven-lynx/skyhook#vX.Y.Z` in a doc freezes a reader to a tag exactly as `package.json` does,
+and `test/docs-pins.test.mjs` reads all four of them — `README.md`, `docs/quickstart.md` and this
+file twice — so a bump that moves the manifest and leaves a pin behind fails too (#93). The
+`CHANGELOG.md` entry for the version is written in the same commit.
 
 Then prove the tag from outside the working copy, because the consumer installs the published
 tree and not this checkout:
 
 ```bash
-npm i github:seven-lynx/skyhook#v0.5.0 --allow-git=all   # in a scratch directory
+npm i github:seven-lynx/skyhook#v0.6.0 --allow-git=all   # in a scratch directory
 npm install-scripts approve better-sqlite3               # npm 12 blocks native builds otherwise
 npm ls skyhook --depth=0                                 # prints the resolved version
 ```
