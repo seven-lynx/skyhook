@@ -134,10 +134,15 @@ export function stageDesktopApp({ log = console.log } = {}) {
     throw new Error(`staging left ${relative(ROOT, cli)} out of the app tree`);
   }
 
-  // A marker the preflight can read back: which runtime staged this tree.
+  // A marker the preflight can read back: which runtime staged this tree, and which version
+  // of the application it is. The version is read from the copy, not from the source tree,
+  // for the same reason `bin/skyhook.js` above is — the stamp describes what ships. This is
+  // the only packaged part with no version beside it, so the shell's half-install check
+  // (`src-tauri/src/main.rs`, `staged_app_version`) reads it here (#84).
+  const staged = JSON.parse(readFileSync(join(APP_DIR, "package.json"), "utf8"));
   writeFileSync(
     join(APP_DIR, "SIDECAR-RUNTIME.json"),
-    `${JSON.stringify({ stagedBy: node, node: process.versions.node }, null, 2)}\n`,
+    `${JSON.stringify({ stagedBy: node, node: process.versions.node, skyhook: staged.version }, null, 2)}\n`,
   );
 
   // npm runs `prebuild-install` through a `.bin` shim, and a shim with no `node.exe`

@@ -13,13 +13,17 @@ command below reveals a bug, the bug is the thing to fix, not the workaround.
 `another tagger is already running (lock file is fresh)`.
 
 **Cause** — `pipeline.offlineDb`'s directory holds a `.tagger.lock`. It is written on
-start and removed on exit; a worker killed with its terminal takes it with it, so a
-*fresh* lock means a real process. A lock older than 15 minutes is reclaimed
-automatically (`src/adapters/tagging/offline-worker.js`, `TAG_LOCK_STALE_MS`).
+start, and removed on exit or on a `SIGINT`/`SIGTERM` stop. A worker stopped in a way
+that runs no handler — the desktop app's `taskkill /F`, a crash, a closed terminal —
+leaves it behind, but the file names its owner's PID, so a lock whose process is gone
+is reclaimed by the next run at once. The 15-minute age rule
+(`src/adapters/tagging/offline-worker.js`, `TAG_LOCK_STALE_MS`) now covers only a lock
+with no readable PID — a truncated write, a hand-made file.
 
-**Command** — check `skyhook status` first. If nothing is running and the lock is older
-than 15 minutes, delete `<offlineDb dir>/.tagger.lock` by hand. Ask whether a second
-terminal, the GUI or a scheduled task holds it before deleting anything.
+**Command** — check `skyhook status` first: `tag` reclaims a dead worker's lock on its
+own. If it still refuses and nothing is running, the lock is either younger than 15
+minutes with no PID in it or names a live process — delete `<offlineDb dir>/.tagger.lock`
+by hand only after asking whether a second terminal, the GUI or a scheduled task holds it.
 
 ## The worker starts but every batch fails
 
