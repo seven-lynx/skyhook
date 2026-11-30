@@ -70,7 +70,7 @@ test("the four local VALID_* sets are gone; the vocabulary comes from config", (
   assert.ok(table.arrays.includes("tone"));
 });
 
-test("every word a shipped task prompt names is accepted by the enum table", () => {
+test("fill-attributes.md names the words its prompt offers, and its tone words are in the enum table", () => {
   const table = enumTable();
   const attrs = readFileSync(join(root, "config", "prompts", "fill-attributes.md"), "utf8");
   for (const word of ["beginner", "intermediate", "advanced", "general", "article", "other",
@@ -191,7 +191,10 @@ test("a config-declared tag job is recognised as an LLM job", async () => {
   }
 });
 
-test("the retry and requeue buttons exist with no config at all", async () => {
+// The half of "these are buttons" this case cannot see is the packaged one: a spec whose `command[0]`
+// the installer does not ship is a button nobody can press. `test/desktop-stage.test.mjs:60-86` is that
+// half, so the name below claims only the config-less resolution this body asserts.
+test("the retry and requeue job specs resolve with no config at all", async () => {
   const { jobSpec } = await import("../src/interfaces/pipeline.js");
   const cfg = getConfig();
   const before = cfg.pipeline.jobs;
