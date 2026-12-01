@@ -122,8 +122,9 @@ trailing comma in a hand-edited file names itself.
 
 The credential itself belongs in `.env`, not here: a config file is often tracked by the project it
 belongs to. Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` there — `skyhook connect` writes both
-lines for you. When both are set, the value in `skyhook.config.json` wins; `.env` is the fallback.
-Uses the service-role key (bypasses RLS).
+lines for you. The service-role key is read from `.env` only: a `serviceRoleKey` under `storage` in
+`skyhook.config.json` is ignored, and Skyhook names it at startup when it finds one. `url` is not a
+secret and may live in either, with the config file winning. Uses the service-role key (bypasses RLS).
 
 ## SQLite
 

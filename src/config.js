@@ -200,12 +200,22 @@ export function loadConfig(opts = {}) {
   if (process.env.FLARESOLVERR_URL) merged.flaresolverr.url = process.env.FLARESOLVERR_URL;
   if (process.env.FLARESOLVERR_PORT) merged.flaresolverr.port = parseInt(process.env.FLARESOLVERR_PORT, 10) || 8191;
 
-  // Allow env-based credentials to override config (never committed).
+  // Credentials: a config value wins for the target, because a URL is not a secret (#74).
   merged.storage.url = merged.storage.url || process.env.SUPABASE_URL || null;
-  merged.storage.serviceRoleKey =
-    merged.storage.serviceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY || null;
   merged.storage.connectionString =
     merged.storage.connectionString || process.env.POSTGRES_URL || process.env.DATABASE_URL || null;
+
+  // The service-role key is the exception: `.env` only, never the config file. A config file is often
+  // tracked by the repository that owns the database, so one `git add` would publish a key that
+  // bypasses RLS. `skyhook connect` writes both credentials to `.env` alone, so a key in the file was
+  // hand-written — it is named once here instead of being honoured silently (#74).
+  if (merged.storage.serviceRoleKey) {
+    process.stderr.write(
+      `[skyhook] ignoring storage.serviceRoleKey in ${file} — the service-role key is read from ` +
+      `SUPABASE_SERVICE_ROLE_KEY in .env only\n`
+    );
+  }
+  merged.storage.serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || null;
 
   _config = merged;
   _source = { file, found };
