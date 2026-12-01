@@ -34,6 +34,18 @@ once the desktop track ships — a signed installer.
   instead of leaving the default to the shell, which is where a tile drawn for the previous identity
   could outlive the file it came from.
 
+## [0.6.1]
+
+### Fixed
+
+- `upload --dry-run` writes nothing. The flag gated only the staged-URL insert, so a dry run pushed
+  the local tag, attribute and quality backlog into storage and marked every row synced; the three
+  row uploaders now take the flag, and a dry run reports what it would have sent
+  (`src/core/offline-pipeline.js`).
+- A model Ollama lists as `name:latest` resolves when the config names the bare model. The resolver
+  compared ids exactly, so a model made with `ollama create` was refused as "not listed" while the
+  preload and unload paths already matched canonically (`src/adapters/tagging/index.js`).
+
 ## [0.6.0]
 
 ### Added

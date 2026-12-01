@@ -321,7 +321,7 @@ function unsyncedPager(db, table, columns, batchSize) {
   return (last) => stmt.all(last, batchSize);
 }
 
-export async function uploadTagRows(sb, db, { batchSize = 500, uploadSource = "llm" }) {
+export async function uploadTagRows(sb, db, { batchSize = 500, uploadSource = "llm", dryRun = false }) {
   const { data: tagRows, error: lookupErr } = await sb.from("tags").select("id, slug");
   if (lookupErr) throw new Error(`Failed to load tags: ${lookupErr.message}`);
   const idBySlug = new Map((tagRows || []).map((t) => [t.slug, t.id]));
@@ -345,9 +345,13 @@ export async function uploadTagRows(sb, db, { batchSize = 500, uploadSource = "l
       markSynced.push([r.url_id, r.tag_slug]);
     }
     if (resolved.length) {
-      const { error } = await sb.from("url_tags").upsert(resolved, { onConflict: "url_id, tag_id" });
-      if (error) throw error;
-      for (const [urlId, tagSlug] of markSynced) mark.run(urlId, tagSlug);
+      // A dry run counts what it would send and writes nothing — the `synced`
+      // mark included, so the same rows are still pending for the real run.
+      if (!dryRun) {
+        const { error } = await sb.from("url_tags").upsert(resolved, { onConflict: "url_id, tag_id" });
+        if (error) throw error;
+        for (const [urlId, tagSlug] of markSynced) mark.run(urlId, tagSlug);
+      }
       uploaded += resolved.length;
     }
     lastRowid = rows[rows.length - 1]._rowid;
@@ -355,7 +359,7 @@ export async function uploadTagRows(sb, db, { batchSize = 500, uploadSource = "l
   return { uploaded, skipped };
 }
 
-export async function uploadAttrRows(sb, db, { batchSize = 500, enums, dropped = {} }) {
+export async function uploadAttrRows(sb, db, { batchSize = 500, enums, dropped = {}, dryRun = false }) {
   const page = unsyncedPager(db, "local_url_attributes",
     "url_id, audience_level, content_type, depth, tone, is_news, confidence, created_at", batchSize);
   const mark = db.prepare("UPDATE local_url_attributes SET synced = 1 WHERE url_id = ?");
@@ -373,16 +377,18 @@ export async function uploadAttrRows(sb, db, { batchSize = 500, enums, dropped =
       mergeStats(dropped, reasons);
       return row;
     });
-    const { error } = await sb.from("url_attributes").upsert(payload, { onConflict: "url_id" });
-    if (error) throw error;
-    for (const r of rows) mark.run(r.url_id);
+    if (!dryRun) {
+      const { error } = await sb.from("url_attributes").upsert(payload, { onConflict: "url_id" });
+      if (error) throw error;
+      for (const r of rows) mark.run(r.url_id);
+    }
     uploaded += rows.length;
     lastRowid = rows[rows.length - 1]._rowid;
   }
   return { uploaded };
 }
 
-export async function uploadQualityRows(sb, db, { batchSize = 500, enums, dropped = {} }) {
+export async function uploadQualityRows(sb, db, { batchSize = 500, enums, dropped = {}, dryRun = false }) {
   const page = unsyncedPager(db, "local_url_quality",
     "url_id, url_type, quality_score, is_parked, is_product, is_spam, is_paywalled, is_login_required, is_broken, is_thin, is_clickbait, is_english, confidence, created_at", batchSize);
   const mark = db.prepare("UPDATE local_url_quality SET synced = 1 WHERE url_id = ?");
@@ -402,9 +408,11 @@ export async function uploadQualityRows(sb, db, { batchSize = 500, enums, droppe
       mergeStats(dropped, reasons);
       return row;
     });
-    const { error } = await sb.from("url_quality").upsert(payload, { onConflict: "url_id" });
-    if (error) throw error;
-    for (const r of rows) mark.run(r.url_id);
+    if (!dryRun) {
+      const { error } = await sb.from("url_quality").upsert(payload, { onConflict: "url_id" });
+      if (error) throw error;
+      for (const r of rows) mark.run(r.url_id);
+    }
     uploaded += rows.length;
     lastRowid = rows[rows.length - 1]._rowid;
   }
@@ -422,6 +430,7 @@ export async function uploadOffline({ config, dryRun = false, batchSize = 500 })
       if (!cols.includes("synced")) db.exec(`ALTER TABLE ${table} ADD COLUMN synced INTEGER DEFAULT 0`);
     }
 
+    if (dryRun) console.log("Dry run — nothing is written; the counts report what a real upload would send.");
     const enums = enumTable(config);
     const uploadSource = config.tagging?.uploadSource || "llm";
     const dropped = {};
@@ -431,15 +440,15 @@ export async function uploadOffline({ config, dryRun = false, batchSize = 500 })
     console.log(`  ${urls.staged.toLocaleString()} staged, ${urls.inserted.toLocaleString()} new, ${urls.existing.toLocaleString()} existing (${urls.remapped} remapped)`);
 
     console.log("Uploading tags…");
-    const tags = await uploadTagRows(sb, db, { batchSize, uploadSource });
+    const tags = await uploadTagRows(sb, db, { batchSize, uploadSource, dryRun });
     console.log(`  ${tags.uploaded.toLocaleString()} tags uploaded${tags.skipped ? ` (${tags.skipped} skipped: slug not in the target vocabulary)` : ""}`);
 
     console.log("Uploading attributes…");
-    const attrs = await uploadAttrRows(sb, db, { batchSize, enums, dropped });
+    const attrs = await uploadAttrRows(sb, db, { batchSize, enums, dropped, dryRun });
     console.log(`  ${attrs.uploaded.toLocaleString()} attributes uploaded`);
 
     console.log("Uploading quality…");
-    const quality = await uploadQualityRows(sb, db, { batchSize, enums, dropped });
+    const quality = await uploadQualityRows(sb, db, { batchSize, enums, dropped, dryRun });
     console.log(`  ${quality.uploaded.toLocaleString()} quality assessments uploaded`);
 
     if (Object.keys(dropped).length) {

@@ -173,7 +173,7 @@ directory the shell was launched from.
 A consumer pins a **tag**, never a branch:
 
 ```json
-"skyhook": "github:seven-lynx/skyhook#v0.6.0"
+"skyhook": "github:seven-lynx/skyhook#v0.6.1"
 ```
 
 So the release is four steps in this order — a tag on a commit nobody can fetch is not a release:
@@ -215,7 +215,7 @@ Then prove the tag from outside the working copy, because the consumer installs 
 tree and not this checkout:
 
 ```bash
-npm i github:seven-lynx/skyhook#v0.6.0 --allow-git=all   # in a scratch directory
+npm i github:seven-lynx/skyhook#v0.6.1 --allow-git=all   # in a scratch directory
 npm install-scripts approve better-sqlite3               # npm 12 blocks native builds otherwise
 npm ls skyhook --depth=0                                 # prints the resolved version
 ```

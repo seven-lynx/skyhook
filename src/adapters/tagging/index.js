@@ -343,7 +343,11 @@ export async function resolveTaggingModel(provider, modelId) {
 
   const hit = models.find((m) => m.id === base)
     || models.find((m) => m.id === wanted)
-    || models.find((m) => String(m.id).startsWith(`${base}@`));
+    || models.find((m) => String(m.id).startsWith(`${base}@`))
+    // Ollama lists the tag a model was created with (`name:latest`) while a config
+    // names the bare model, so compare canonically — the same rule the preload and
+    // unload paths already use (sameOllamaModel).
+    || (isOllamaProvider(provider) ? models.find((m) => sameOllamaModel(m.id, base)) : undefined);
   if (!hit) {
     return {
       ok: false,

@@ -104,6 +104,22 @@ test("resolve preloads a downloaded model before the pass", async () => {
   } finally { globalThis.fetch = original; }
 });
 
+test("a configured bare id resolves against the tag Ollama created it with", async () => {
+  // `ollama create <name>` is listed as `<name>:latest`, while a config names the
+  // bare model (or carries an `@quantisation` suffix): without a canonical match
+  // every freshly created model is refused as "not listed".
+  stub({ tags: ["qwen2.5-7b-instruct-1m:latest"] });
+  try {
+    const bare = await resolveTaggingModel(provider, "qwen2.5-7b-instruct-1m");
+    assert.equal(bare.ok, true, "the bare name matches the :latest tag");
+    const suffixed = await resolveTaggingModel(provider, "qwen2.5-7b-instruct-1m@q4_k_m");
+    assert.equal(suffixed.ok, true, "the suffix is stripped, then matched canonically");
+    const missing = await resolveTaggingModel(provider, "qwen3:32b");
+    assert.equal(missing.ok, false);
+    assert.match(missing.error, /not listed/);
+  } finally { globalThis.fetch = original; }
+});
+
 test("a model that is not pulled is refused with the pull command", async () => {
   stub({ tags: ["other-model:1b"] });
   try {
