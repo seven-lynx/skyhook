@@ -1,10 +1,11 @@
 # Code signing policy
 
-Status: **applied for** — an application to [SignPath Foundation](https://signpath.org/) is under
-review. Until it is granted, releases are published unsigned and Windows asks the user to confirm
-once (*More info* → *Run anyway*); [docs/desktop.md](docs/desktop.md) says so at the download link.
-Once it is granted, this file and that page carry the line the programme requires:
-*Free code signing provided by SignPath.io, certificate by SignPath Foundation.*
+Status: **not applied for** — the owner deferred the [SignPath Foundation](https://signpath.org/)
+application on 2026-11-29, so nothing is under review. Releases are published unsigned and Windows
+asks the user to confirm once (*More info* → *Run anyway*); [docs/desktop.md](docs/desktop.md) says
+so at the download link. When the application is sent and later granted, this file and that page
+carry the line the programme requires: *Free code signing provided by SignPath.io, certificate by
+SignPath Foundation.*
 
 ## What is signed
 
@@ -27,9 +28,11 @@ it is **not** submitted for signing — the upstream project signs its own runti
   artifacts. A build from a maintainer's machine is never submitted.
 - **Only GitHub-hosted runners.** Origin verification requires every job leading to a signing
   request to run on a GitHub-hosted agent.
-- **The signing step** uploads the unsigned installer with `actions/upload-artifact` and submits it
-  from the same workflow run through `signpath/github-action-submit-signing-request`, so SignPath can
-  verify the binary came from this repository's CI.
+- **The signing step, once the application is granted,** uploads the unsigned installer with
+  `actions/upload-artifact` and submits it from the same workflow run through
+  `signpath/github-action-submit-signing-request`, so SignPath can verify the binary came from this
+  repository's CI. No such step exists yet: `.github/workflows/ci.yml` builds and publishes the
+  unsigned installer; this bullet describes the step the application adds.
 - **Ordering against the updater:** the app updates itself in place, and the updater validates a
   minisign signature over the installer's bytes. Authenticode is therefore applied **first** and the
   minisign signature taken from the signed file afterwards — signing in the other order invalidates

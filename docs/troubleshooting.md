@@ -196,3 +196,24 @@ reinstall. A one-off repair on an existing install copies the repository's `bin\
 `%LOCALAPPDATA%\Skyhook\app\bin\`; the next update replaces `app\` and the fix has to come
 from the installer. Any job log can be read without Explorer through the dock's **Copy**
 button, which puts the whole file on the clipboard.
+
+## A seeder run is killed after half an hour, or never stops
+
+**Symptom** — a seeder's log ends with `── stalled: no output for 30m — killing ──`, and its
+result reads `stalled (no output for 30m)`; or a run keeps going hours past the point where a
+site that stopped answering should have been abandoned.
+
+**Cause** — two watchdogs in `src/engine/seeder-engine.js`: `stallTimeoutMs` (`:59`) kills a
+child that has printed nothing for 30 minutes, and `maxDurationMs` (`:60`) caps the whole run,
+at `0` — no cap — by default. A seeder waiting on a slow origin or a solver past the stall
+window is killed rather than left hanging, so the kill in the log is the engine working.
+
+**Command** — both are read per run from the environment, so no restart is needed:
+
+```bash
+SKYHOOK_STALL_TIMEOUT_MS=5400000 skyhook run <seeder>   # 90 min of silence before a kill
+SKYHOOK_MAX_DURATION_MS=7200000 skyhook run <seeder>    # hard stop after 2 h either way
+```
+
+Leave them unset for the defaults — and never set either to an empty string: `Number("")` is
+`0`, which kills the child on its first quiet tick.

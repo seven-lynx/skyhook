@@ -132,6 +132,7 @@ Env fallbacks: `FLARESOLVERR_ENABLED=1`, `FLARESOLVERR_EXE`, `FLARESOLVERR_URL`,
 | `push` | Push staged results into storage (`--dry-run`, `--source`, `--limit`) |
 | `tag` | Offline LLM tag worker (resumable; `--mode retag-add\|retag-replace`, `--retry-failed`, `--requeue-untagged`, `--reask-no-tags`, `--eject`) |
 | `pull` / `upload` | Pull URLs into the offline DB / upload tags & attributes back |
+| `import-staged` | Import staged seeder JSONL into the offline DB (the step `pull` runs, on its own) |
 | `settings` | View or toggle node settings (`allow-remote`) |
 | `storage` | Show the configured storage target (`storage test` probes it read-only) |
 | `init` | Scaffold `skyhook.config.json`, `config/`, `seeders/`, `.skyhook/` |

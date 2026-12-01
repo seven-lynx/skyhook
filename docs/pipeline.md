@@ -60,6 +60,11 @@ An empty `staged/` directory proves nothing: the import renames each file into
 `staged/consumed/`, so the directory empties before the upload runs. Count rows on the
 far side instead.
 
+The same step runs on its own as `skyhook import-staged` — no index sync, no network call, just
+`importStagedToOffline`: staged seeder JSONL into the offline DB, each file renamed into
+`staged/consumed/`. Use it when seeders have staged output and a full `pull` is not what you
+want.
+
 ## CLI
 
 ```bash
