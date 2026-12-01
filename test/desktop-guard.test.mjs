@@ -217,7 +217,10 @@ function tokenWiring(mainRs, renderer) {
  */
 function desktopChrome(mainRs, appJs) {
   return {
-    handsLinksOut: mainRs.includes(".on_navigation(") && mainRs.includes("open_url("),
+    // The dashboard's handler by its own shape: the notice window carries a second
+    // `.on_navigation` (`offer_navigation`'s rule, in `open_update_window`), and a check
+    // that any handler exists would pass with this one removed.
+    handsLinksOut: mainRs.includes(".on_navigation(move |target| {") && mainRs.includes("open_url("),
     hidesApiButton: appJs.includes('$("#apiBaseBtn")?.remove()'),
     ignoresStoredBase: appJs.includes("if (isDesktop()) return window.location.origin;"),
     hidesSettingsField: appJs.includes("const apiEndpoint = isDesktop()"),
@@ -878,11 +881,28 @@ test("guard: the dist rule refuses a build that would ship a runtime it cannot r
  * in a file the user can open. The renderer is deliberately absent: the updater is
  * Rust-side, so the capability allow-list gains nothing for it.
  */
-const UPDATE_PHASES = ["checking", "up-to-date", "downloading", "installing", "failed", "half-install"];
+const UPDATE_PHASES = [
+  "checking",
+  "available",
+  "up-to-date",
+  "downloading",
+  "installing",
+  "failed",
+  "half-install",
+];
 
 function updaterWiring({ tauriConf, mainRs, distScript, latestScript, ciYaml }) {
   const updater = tauriConf.plugins?.updater ?? {};
   const endpoints = Array.isArray(updater.endpoints) ? updater.endpoints : [];
+  // The offer's branch has to be a dead end, not a detour: it returns before the download it
+  // was asked about. Matched as an order rather than a block, so a reflowed `if` still reads.
+  const asked = mainRs.indexOf("if mode == CheckMode::Ask {");
+  const download = mainRs.indexOf("download_and_install(");
+  const askedReturns =
+    asked >= 0
+    && download > asked
+    && mainRs.indexOf("return;", asked) > asked
+    && mainRs.indexOf("return;", asked) < download;
   return {
     pluginRegistered: mainRs.includes(".plugin(tauri_plugin_updater::Builder::new().build())"),
     artifactsBuilt: tauriConf.bundle?.createUpdaterArtifacts === true,
@@ -895,7 +915,7 @@ function updaterWiring({ tauriConf, mainRs, distScript, latestScript, ciYaml }) 
     launchCheckBehindFlag:
       mainRs.includes("fn check_on_launch_enabled(")
       && mainRs.includes("if check_on_launch_enabled(&handle) {")
-      && mainRs.includes("check_updates(&handle, false)")
+      && mainRs.includes("check_updates(&handle, CheckMode::Launch)")
       && mainRs.includes("set_check_on_launch(app, wanted)"),
     // The hook the plugin runs immediately before it hands the app over: it stops the
     // sidecar (an orphaned child holds `.app-session.lock`) and writes the step that
@@ -915,6 +935,16 @@ function updaterWiring({ tauriConf, mainRs, distScript, latestScript, ciYaml }) 
     manualAnswered:
       mainRs.includes("fn open_notice(")
       && mainRs.includes('WebviewWindowBuilder::new(&handle, "update",'),
+    // A manual check is a question, not consent: it draws the offer and stops, and the
+    // click on *Update now* is the only path into `CheckMode::Install`. The offer's links
+    // are `skyhook.invalid` navigations the shell cancels — the notice window is a `data:`
+    // page with no IPC to call, so a link is the one channel out of it.
+    manualOffersBeforeInstalling:
+      mainRs.includes("fn open_update_prompt(")
+      && mainRs.includes("CheckMode::Install")
+      && mainRs.includes(".on_navigation(allow)")
+      && mainRs.includes("skyhook.invalid")
+      && askedReturns,
     manifestWritten:
       distScript.includes("writeLatestJson(version, signedInstallers[0]);") && distScript.includes("latestManifest({"),
     manifestShape:
@@ -951,6 +981,7 @@ test("guard: an installed copy finds, verifies and applies a published update", 
       outcomeRecorded: true,
       installRecordedInExitHook: true,
       manualAnswered: true,
+      manualOffersBeforeInstalling: true,
       manifestWritten: true,
       manifestShape: true,
       secretsInCi: true,
@@ -1054,6 +1085,19 @@ test("guard: the updater rule refuses each way an installed copy would stop upda
   const noNotice = base.mainRs.replace("fn open_notice(", "fn unused_notice(");
   assert.notEqual(noNotice, base.mainRs, "main.rs still answers a manual check");
   assert.equal(wiring({ mainRs: noNotice }).manualAnswered, false);
+
+  // 16. The offer stops reading its own click, so *Update now* and *Later* are both dead
+  // links in a window that cannot be closed — and the install the first test insists on
+  // would only ever be reached by the launch check.
+  const noNav = base.mainRs.replace(".on_navigation(allow)", "");
+  assert.notEqual(noNav, base.mainRs, "the offer still reads the click it was given");
+  assert.equal(wiring({ mainRs: noNav }).manualOffersBeforeInstalling, false);
+
+  // 17. The question and the install collapse into one step again: a manual check downloads
+  // before it asks, which is the report this guard was written for.
+  const noAsk = base.mainRs.replace("if mode == CheckMode::Ask {", "if false {");
+  assert.notEqual(noAsk, base.mainRs, "main.rs still branches the offer off the install");
+  assert.equal(wiring({ mainRs: noAsk }).manualOffersBeforeInstalling, false);
 });
 
 /**

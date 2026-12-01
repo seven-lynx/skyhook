@@ -113,7 +113,7 @@ they delete rows, and a confirm belongs in the page that can ask.
 |---|---|
 | Start with Windows | A per-user `Run` entry — not a service. The mark is read back from Windows |
 | Check for updates automatically | Whether the launch check runs. Off means the app makes no update request at all |
-| Check for updates now | Asks once, whatever the toggle says |
+| Check for updates now | Asks once, whatever the toggle says, and offers what it finds — *Update now* or *Later* |
 | Open Settings… | Sends the window to its own Settings page (`Ctrl+,`) — the same page the rail opens |
 
 **Help**
@@ -144,17 +144,20 @@ after the window is up, so a download never delays the dashboard.
 - **Signature.** The download is verified against the minisign public key compiled into the app,
   and the signature must carry the version it was signed for. A tampered or wrongly-numbered
   artifact is refused before the installer sees it.
-- **Install.** The mode is `passive`: Windows runs the installer unattended and restarts the app. It
-  quits the app to do that, and the app kills its server child first, so no `.app-session.lock` is
-  left held by an orphan.
+- **Install.** The mode is `passive`: Windows runs the installer unattended and restarts the app.
+  Clicking *Check for updates now* is not what starts it — the window that opens asks, and *Update
+  now* is the answer; the launch check goes straight there, because the toggle already answered for
+  it. Windows quits the app to install, and the app kills its server child first, so no
+  `.app-session.lock` is left held by an orphan.
 - **The toggle.** *Check for updates automatically* writes `updates.json` next to the data. Turn it
   off on an air-gapped box: no request is made, and *Check for updates now* stays available when you
   do want one.
 - **Where it is written down.** Every step lands in `update.status.json` beside that file — one of
-  `checking`, `up-to-date`, `downloading`, `installing`, `failed`, `half-install`, with both versions,
-  a timestamp and the message. A release build has no console to print to, and Windows ends the app
-  the moment the installer starts, so `installing` is written *before* the hand-over: it is the line
-  that proves an update left, and the next launch's `up-to-date` is what proves it arrived.
+  `checking`, `available`, `up-to-date`, `downloading`, `installing`, `failed`, `half-install`, with
+  both versions, a timestamp and the message. A release build has no console to print to, and Windows
+  ends the app the moment the installer starts, so `installing` is written *before* the hand-over: it
+  is the line that proves an update left, and the next launch's `up-to-date` is what proves it
+  arrived.
 - **A half-install.** An installer whose copy half-failed leaves the new `skyhook.exe` running the
   older dashboard, and neither *About* nor `up-to-date` can tell — both read the shell. The stager
   stamps the version of the app tree it packaged into `app\SIDECAR-RUNTIME.json`, the shell compares
@@ -163,7 +166,9 @@ after the window is up, so a download never delays the dashboard.
   page and both halves are replaced.
 - **What the window says.** The launch check stays quiet — it leaves the file and nothing else.
   *Check for updates now* answers in a small window of its own: up to date, the version it found, or
-  the error the channel gave. *Open data folder* opens the directory holding the record.
+  the error the channel gave. The version it found comes with two buttons — *Update now* downloads,
+  verifies and restarts on it, *Later* closes the window and leaves `available` in the record — so
+  asking installs nothing by itself. *Open data folder* opens the directory holding the record.
 
 Uninstalling does not delete `%APPDATA%\com.sevenlynx.skyhook`: staged results, logs and your
 config survive a reinstall. Delete that directory to start over.
