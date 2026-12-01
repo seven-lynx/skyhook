@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { loadConfig } from "../src/config.js";
 import { allowRemote, loadSettings } from "../src/core/settings.js";
 
@@ -103,4 +103,66 @@ test("the CLI answers a broken config with one line and exit 1", () => {
   assert.equal(lines.length, 1, `one line, not a stack — got:\n${res.stderr}`);
   assert.match(lines[0], /^Invalid config .*skyhook\.config\.json/);
   assert.equal(res.stdout, "", "nothing is written to stdout");
+});
+
+// #74: `.env` is the only source for the service-role key. A `skyhook.config.json` is a file the
+// project it points at may track, so a key inside it is one `git add` from publication — which is
+// why the connect wizard writes neither value to the file. The merge stopped reading it and says so
+// on stderr instead of honouring a file key silently. `url` is not a secret and keeps config-first.
+test("the service-role key comes from .env only, never from the config file (#74)", () => {
+  const dir = join(tmp, "service-role-key");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "skyhook.config.json");
+  writeFileSync(file, JSON.stringify({
+    storage: {
+      provider: "supabase",
+      url: "https://config.supabase.co",
+      serviceRoleKey: "sb_secret_from_file",
+    },
+  }) + "\n");
+
+  const saved = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_from_env";
+    const withEnv = loadConfig({ file, reload: true });
+    assert.equal(withEnv.storage.serviceRoleKey, "sb_secret_from_env", "the env var is the only source");
+    assert.equal(withEnv.storage.url, "https://config.supabase.co", "a url is not a secret and keeps config-first");
+
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const withoutEnv = loadConfig({ file, reload: true });
+    assert.equal(withoutEnv.storage.serviceRoleKey, null, "the file's key is ignored, not merged");
+  } finally {
+    if (saved === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = saved;
+  }
+});
+
+test("an ignored config-file key is named on stderr instead of vanishing (#74)", () => {
+  const dir = join(tmp, "service-role-key-notice");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "skyhook.config.json"),
+    JSON.stringify({ storage: { serviceRoleKey: "sb_secret_from_file" } }) + "\n",
+  );
+
+  // A child process: the notice is written when a load happens, and the module caches the first one.
+  // `SUPABASE_SERVICE_ROLE_KEY` is set empty so a developer's own `.env` cannot decide what this test
+  // sees — dotenv leaves an existing key alone, empty or not.
+  const entry = pathToFileURL(join(root, "src", "config.js")).href;
+  const res = spawnSync(process.execPath, ["-e",
+    `import(${JSON.stringify(entry)}).then((m) => { m.loadConfig(); console.log("key=" + m.getConfig().storage.serviceRoleKey); });`,
+  ], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: { ...process.env, SUPABASE_SERVICE_ROLE_KEY: "" },
+  });
+
+  assert.equal(res.status, 0, `the load succeeded (stderr: ${res.stderr})`);
+  assert.match(res.stdout, /^key=null$/m, "the config-file key did not reach the config");
+  assert.match(
+    res.stderr,
+    /ignoring storage\.serviceRoleKey in .*skyhook\.config\.json/,
+    "the notice names the key and the file it came from",
+  );
 });

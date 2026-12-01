@@ -68,9 +68,9 @@ SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
 ```
 
-`skyhook connect` writes those two lines for you. A value you write into
-`skyhook.config.json` wins over `.env` (the env pair is the fallback), so keeping the key
-out of the file is what makes the fallback the one that gets used.
+`skyhook connect` writes those two lines for you. The key is read from `.env` only — a
+`serviceRoleKey` in `skyhook.config.json` is ignored, and Skyhook says so at startup when it
+finds one. `SUPABASE_URL` is not a secret and may live in either, with the config file winning.
 
 `.env.example` lists every key that file may set — copy it and fill in only what you
 need; the values in it are empty on purpose, and a test fails if one is not.

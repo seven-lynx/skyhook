@@ -37,10 +37,10 @@ Add a `pipeline` block to `skyhook.config.json`:
 | `jobs` | Optional `{ key: { label, command: [script, ...args], danger?, llm? } }` map surfaced in the GUI |
 
 > **Note:** `pull` and `upload` currently target **Supabase** (they use the service-role
-> client). Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in `.env` first — in Skyhook's
-> config file that pair is `storage.url` / `storage.serviceRoleKey`, but the credential
-> belongs in `.env`. The `tag` worker only needs the local `offlineDb` and a configured
-> `tagging` provider.
+> client). Set `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` in `.env` first — the config
+> file's counterpart is `storage.url`, while the key is read from `.env` only and a
+> `storage.serviceRoleKey` there is ignored with a notice. The `tag` worker only needs the
+> local `offlineDb` and a configured `tagging` provider.
 
 ### Run order, and the two commands that look interchangeable but are not
 
@@ -141,6 +141,18 @@ Built in, so a config with no `jobs` block still gets them:
 The first also appears automatically whenever the status payload reports failures, and it covers
 what a gap task recorded (`task:<key>:failed`) as well as the base pass's failures.
 
+A status script turns that control on by reporting a **failure metric** — the label is what is
+matched, so any spelling carrying `fail` works:
+
+```json
+{ "cards": [ "..." ], "metrics": [ { "label": "Failed rows", "value": 42 } ] }
+```
+
+The number becomes `Retry 42 failed` (kind `tag-retry-failed`, running the command above) on the
+`tagged` card for as long as it is above zero, and the action disappears again when it reads zero. The
+built-in payload emits no `metrics` at all, so a fresh install shows no retry card until a
+`pipeline.status` script supplies one.
+
 A job is treated as an **LLM job** (only one may run at a time, because they share one
 model endpoint) when its command array contains `tag`, or when it sets `"llm": true`.
 
@@ -148,6 +160,6 @@ model endpoint) when its command array contains `tag`, or when it sets `"llm": t
 written only in `skyhook.config.json` — the owner's file. No HTTP body can supply one: the API
 takes a `kind`, looks it up in that map, and answers `404` for a kind it does not know. Anything
 that exposes job *editing* would be handing a command to an unauthenticated caller, which is why
-it is out of scope (`30-optional-features`, *Exposure*).
+it is out of scope.
 A key name alone is not enough - a custom key must satisfy one of those two.
 

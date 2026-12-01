@@ -17,10 +17,11 @@ registerStorage("stage", async (config) => {
 
   return {
     provider: "stage",
-    // `findExisting` exists because the seed path calls it unguarded, and it reports nothing
-    // because a push appends to the very file a measurement would be taken against: dedup happens
-    // in upsert(), so "already stored" has no answer this side of writing. `reportsExisting` says
-    // so, and a dry run answers with the note instead of calling every row new.
+    // `findExisting` reports nothing because a push appends to the very file a measurement would be
+    // taken against: dedup happens in upsert(), so "already stored" has no answer this side of
+    // writing. `reportsExisting: false` says so, and both callers read it — a dry run answers with a
+    // note instead of calling every row new, and the seed path falls back to the known-URLs index
+    // rather than printing `0 already exist` (#73).
     reportsExisting: false,
     async findExisting() {
       return new Set();
