@@ -26,6 +26,8 @@
 //! window the user closed and the process Windows can replace. `check_updates` asks
 //! the endpoint in `tauri.conf.json` once per launch, behind a flag the menu writes,
 //! and the plugin verifies the signature before the installer ever sees the bytes.
+//! The launch check takes what it finds — the toggle is the consent there — while a
+//! menu click offers the release first and installs only on *Update now*.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -528,9 +530,10 @@ fn update_status_file(app: &AppHandle) -> Option<PathBuf> {
 ///
 /// One file rewritten per step, not an append-only log: the question a person has is what
 /// happened *last* ("failed: 404 from the endpoint"), and a record that grows without bound
-/// on a box nobody looks at is a leak. `phase` is one of `checking`, `up-to-date`,
-/// `downloading`, `installing`, `failed`, `half-install`; `to` is the version on offer — the
-/// tree's own version, in the last case, which is the one that disagrees with this shell.
+/// on a box nobody looks at is a leak. `phase` is one of `checking`, `available`,
+/// `up-to-date`, `downloading`, `installing`, `failed`, `half-install`; `to` is the version
+/// on offer — the tree's own version, in the last case, which is the one that disagrees
+/// with this shell.
 fn note_update(app: &AppHandle, phase: &str, from: &str, to: Option<&str>, message: &str) {
     eprintln!("update[{phase}]: {message}");
     let Some(file) = update_status_file(app) else {
@@ -627,6 +630,29 @@ fn before_exit(app: &AppHandle, pending: &Mutex<Option<String>>) {
     kill_sidecar(app);
 }
 
+/// What a check is for — the one thing that decides whether it may install on its own.
+///
+/// The launch check and the offer's own click both end at `download_and_install`; the
+/// question (*Check for updates now*) must not, or the window the click just opened would be
+/// closed by the same click that asked for it. That is the whole difference, and it is an
+/// enum rather than a bool so the launch/ask distinction cannot be lost at a call site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckMode {
+    /// The launch check: silent, and it takes whatever the channel publishes.
+    Launch,
+    /// A menu click: answers in a window and offers the release instead of taking it.
+    Ask,
+    /// The offer's *Update now*: the same check, and this time the installer gets it.
+    Install,
+}
+
+impl CheckMode {
+    /// Whether this check owes the person an answer in a window.
+    fn answers_in_a_window(self) -> bool {
+        self != CheckMode::Launch
+    }
+}
+
 /// Ask the configured endpoint for a newer release, and take it if there is one.
 ///
 /// The plugin verifies the minisign signature against the public key compiled into the app
@@ -639,9 +665,12 @@ fn before_exit(app: &AppHandle, pending: &Mutex<Option<String>>) {
 /// first — otherwise the next launch finds a child the installer orphaned still holding
 /// `.app-session.lock`.
 ///
-/// `manual` only changes what is said when there is nothing to install: a launch check stays
-/// quiet and leaves the status file, a menu click answers in a window.
-fn check_updates(app: &AppHandle, manual: bool) {
+/// `mode` decides how far one check goes. `Launch` is silent and installs; `Ask` records the
+/// version it found and draws the offer, downloading nothing; `Install` is the offer's own
+/// click, and does what the launch check does. A launch check that finds nothing leaves the
+/// status file alone; an asked one answers in a window either way.
+fn check_updates(app: &AppHandle, mode: CheckMode) {
+    let manual = mode.answers_in_a_window();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let current = handle.package_info().version.to_string();
@@ -692,6 +721,21 @@ fn check_updates(app: &AppHandle, manual: bool) {
             }
         };
         let version = update.version.clone();
+        // The question ends here: the release is recorded and offered, and the plugin's own
+        // exit hook stays armed for the click that follows. Nothing is downloaded, so the
+        // offer can stay open for as long as the person takes to read it — and `Later`
+        // leaving `available` in the record is what makes the next check ask again.
+        if mode == CheckMode::Ask {
+            note_update(
+                &handle,
+                "available",
+                from,
+                Some(&version),
+                "a newer release is published; nothing is installed until Update now is clicked",
+            );
+            open_update_prompt(&handle, &current, &version);
+            return;
+        }
         if let Ok(mut slot) = pending.lock() {
             *slot = Some(version.clone());
         }
@@ -705,7 +749,7 @@ fn check_updates(app: &AppHandle, manual: bool) {
         if manual {
             open_notice(
                 &handle,
-                &format!("Update {version} found"),
+                &format!("Installing update {version}"),
                 &format!(
                     "{current} -> {version}\n\nDownloading and verifying the installer. \
                      Windows takes over when it is done, and the app restarts itself."
@@ -739,12 +783,29 @@ fn check_updates(app: &AppHandle, manual: bool) {
 /// Answer a menu click in a window, because the shell has nowhere else to say it.
 ///
 /// The launch check stays silent (`docs/desktop.md`), so this is only reached from
-/// *Check for updates now* and from a failure the person asked about. The window is built
-/// on the main thread — a window is not the updater task's to make — and labelled `update`
-/// so it never collides with the dashboard's `main`. A second click replaces the first
-/// notice rather than failing on a label that already exists.
+/// *Check for updates now* and from a failure the person asked about. The page carries a
+/// sentence and no control, so every navigation such a window never makes is allowed.
 fn open_notice(app: &AppHandle, heading: &str, body: &str) {
-    let Some(url) = Url::parse(&text_page(heading, body)).ok() else {
+    open_update_window(app, heading, text_page(heading, body), |_| true);
+}
+
+/// Build the notice window on the main thread, with the page and the navigation rule given.
+///
+/// A window is not the updater task's to make, hence `run_on_main_thread`. The label is
+/// `update` so it never collides with the dashboard's `main`, and a second click replaces
+/// the notice already open rather than failing on a label that exists.
+///
+/// `allow` is how an interactive page answers back. The window is a `data:` document: it is
+/// granted no IPC (`capabilities/default.json`) and this shell registers no command for it to
+/// call, so a link is the only channel out of it — and returning `false` cancels the
+/// navigation before any request leaves the machine.
+fn open_update_window(
+    app: &AppHandle,
+    heading: &str,
+    page: String,
+    allow: impl Fn(&Url) -> bool + Send + 'static,
+) {
+    let Some(url) = Url::parse(&page).ok() else {
         eprintln!("update: cannot build the notice page");
         return;
     };
@@ -758,6 +819,7 @@ fn open_notice(app: &AppHandle, heading: &str, body: &str) {
             .title(&title)
             .inner_size(560.0, 340.0)
             .resizable(false)
+            .on_navigation(allow)
             .build()
         {
             Ok(window) => {
@@ -768,6 +830,41 @@ fn open_notice(app: &AppHandle, heading: &str, body: &str) {
     });
     if let Err(err) = queued {
         eprintln!("update: {err}");
+    }
+}
+
+/// Offer the release a manual check found — and install it only on the click.
+///
+/// This is the one difference between the two ways in: the launch check already had its
+/// consent in the flag, so it installs what it finds, while a person who asked from the menu
+/// gets to see the version and the two ways out. `docs/desktop.md` says *Update now* is what
+/// starts the download, and `test/desktop-guard.test.mjs` guards exactly that wiring.
+fn open_update_prompt(app: &AppHandle, current: &str, version: &str) {
+    let heading = format!("Update {version} available");
+    open_update_window(app, &heading, offer_page(current, version), offer_navigation(app));
+}
+
+/// Where the offer's own links go — and the one place a click becomes an install.
+///
+/// `on_navigation` answers whether the navigation may proceed, so `false` here is the cancel:
+/// `OFFER_HOST` is reserved (RFC 2606) and never resolves, and the request is never made
+/// because this runs first. The window closes before anything else — an install replaces this
+/// process's own exe, and a notice left behind would be the last thing on screen — and only
+/// the install path does more than close; `/later` is the same close with no install, which is
+/// what leaves the `available` record standing for the next check.
+fn offer_navigation(app: &AppHandle) -> impl Fn(&Url) -> bool + Send + 'static {
+    let handle = app.clone();
+    move |url: &Url| {
+        if url.host_str() != Some(OFFER_HOST) {
+            return true;
+        }
+        if let Some(window) = handle.get_webview_window("update") {
+            let _ = window.close();
+        }
+        if url.path() == OFFER_INSTALL {
+            check_updates(&handle, CheckMode::Install);
+        }
+        false
     }
 }
 
@@ -823,25 +920,24 @@ fn open_dashboard(app: &AppHandle, base_url: &str, token: &str) -> Result<(), St
     Ok(())
 }
 
-/// An escaped `data:` page: a window that carries a sentence instead of a blank frame.
+/// The origin the offer's own links name, so that a click can be recognised and cancelled.
 ///
-/// `WebviewUrl::External` accepts a `data:` URL, which is how the shell says something
-/// without shipping a second HTML tree — the failure window has done it since the first
-/// installable build, and an update notice is the same shape with different words.
-fn text_page(heading: &str, body: &str) -> String {
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    }
-    let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>{heading}</title>\
-         <body style=\"font:14px/1.6 Consolas,monospace;background:#111;color:#e8e8e8;padding:32px\">\
-         <h1 style=\"font-size:15px;color:#ff7a29\">{heading}</h1>\
-         <pre style=\"white-space:pre-wrap\">{}</pre></body>",
-        escape(body),
-        heading = escape(heading)
-    );
+/// `.invalid` is reserved (RFC 2606) and never resolves; nothing is requested for it, because
+/// `offer_navigation` cancels the navigation first. `OFFER_INSTALL` is the button that
+/// installs — `/later` closes the window and is not a constant here, because nothing in Rust
+/// reads the path, only the page that writes it.
+const OFFER_HOST: &str = "skyhook.invalid";
+const OFFER_INSTALL: &str = "/install";
+
+/// The characters that would break out of the page's own markup.
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// A `data:` URL holding one page, percent-encoded by hand — no crate for eight lines.
+fn data_url(html: String) -> String {
     let mut url = String::from("data:text/html;charset=utf-8,");
     for byte in html.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -851,6 +947,55 @@ fn text_page(heading: &str, body: &str) -> String {
         }
     }
     url
+}
+
+/// An escaped `data:` page: a window that carries a sentence instead of a blank frame.
+///
+/// `WebviewUrl::External` accepts a `data:` URL, which is how the shell says something
+/// without shipping a second HTML tree — the failure window has done it since the first
+/// installable build, and an update notice is the same shape with different words.
+fn text_page(heading: &str, body: &str) -> String {
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>{heading}</title>\
+         <body style=\"font:14px/1.6 Consolas,monospace;background:#111;color:#e8e8e8;padding:32px\">\
+         <h1 style=\"font-size:15px;color:#ff7a29\">{heading}</h1>\
+         <pre style=\"white-space:pre-wrap\">{}</pre></body>",
+        escape_html(body),
+        heading = escape_html(heading)
+    );
+    data_url(html)
+}
+
+/// The offer's page: both versions, one sentence, and the two buttons.
+///
+/// The buttons are links rather than `<button>`s because a `data:` document has no script the
+/// shell registered and no IPC to call: `href` is the one thing a page with no privileges can
+/// hand back, and `offer_navigation` is where it is read. Both `href`s are built from
+/// `OFFER_HOST`, so the origin the page names and the origin the shell matches cannot drift.
+fn offer_page(current: &str, version: &str) -> String {
+    let heading = format!("Update {version} available");
+    let body = format!(
+        "{current} -> {version}\n\n\
+         Update now downloads the installer, verifies its signature and restarts Skyhook on \
+         the new version. Later leaves {current} running and sends nothing."
+    );
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>{heading}</title>\
+         <body style=\"font:14px/1.6 Consolas,monospace;background:#111;color:#e8e8e8;padding:28px 32px\">\
+         <h1 style=\"font-size:15px;color:#ff7a29\">{heading}</h1>\
+         <pre style=\"white-space:pre-wrap;min-height:76px\">{body}</pre>\
+         <p style=\"margin:0\">\
+         <a href=\"{install}\" style=\"display:inline-block;margin-right:12px;padding:7px 18px;\
+         border-radius:6px;background:#ff7a29;color:#111;font-weight:600;text-decoration:none\">\
+         Update now</a>\
+         <a href=\"{later}\" style=\"display:inline-block;padding:7px 18px;border-radius:6px;\
+         border:1px solid #555;color:#e8e8e8;text-decoration:none\">Later</a></p></body>",
+        install = format!("https://{OFFER_HOST}{OFFER_INSTALL}"),
+        later = format!("https://{OFFER_HOST}/later"),
+        body = escape_html(&body),
+        heading = escape_html(&heading)
+    );
+    data_url(html)
 }
 
 /// A page that carries the reason instead of a blank window.
@@ -1233,8 +1378,9 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         // A click is consent, so this ignores the flag — it is the one way to ask from
-        // an air-gapped box that had the launch check turned off.
-        "check-updates" => check_updates(app, true),
+        // an air-gapped box that had the launch check turned off. It installs nothing on its
+        // own: the window it opens is the question, and *Update now* is what installs.
+        "check-updates" => check_updates(app, CheckMode::Ask),
         "quit" => {
             kill_sidecar(app);
             app.exit(0);
@@ -1336,9 +1482,10 @@ fn main() {
                         }
                         // After the window, not before: an update download must never be
                         // the reason a launch looks slow. The flag is stored, so an
-                        // air-gapped box turns this off and gets no request at all.
+                        // air-gapped box turns this off and gets no request at all. The
+                        // flag is also the consent here, which is why this mode installs.
                         if check_on_launch_enabled(&handle) {
-                            check_updates(&handle, false);
+                            check_updates(&handle, CheckMode::Launch);
                         }
                     }
                     Err(err) => {

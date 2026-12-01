@@ -20,6 +20,11 @@ once the desktop track ships — a signed installer.
 
 ### Changed
 
+- *Check for updates now* asks before it installs. The release it finds is offered in the notice
+  window with *Update now* and *Later*, and `update.status.json` records `available` until the click;
+  the launch check still takes what it finds, because the toggle is the consent there. A copy
+  installed before this release updates through that older path once, which is how it reaches this
+  one.
 - The app icons' plate is a rounded rect (22% radius) with real alpha in the corners, and its border
   drops to 5% now that the mark carries its own margin. `maskable-512` stays full-bleed square: an OS
   mask crops it, and a transparent corner there is a white corner.
