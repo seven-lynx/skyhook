@@ -25,7 +25,7 @@
  */
 
 import { fileURLToPath } from 'url';
-import { dirname, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, unlinkSync } from 'fs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -425,6 +425,55 @@ export function resolveStageOnly(argv = process.argv, env = process.env) {
   return /\/seed[^/]*\.(js|mjs|cjs)$/.test(entry) && argv.slice(2).includes("--stage-only");
 }
 
+/**
+ * Which of `urls` this install has already seen — and which source could answer.
+ *
+ * Two callers want two different answers from one method: `pushStagedToStorage`'s dry run asks "what
+ * does the target hold", the seed path asks "what has this install seen". A provider that declares
+ * `reportsExisting: false` — the default `stage` adapter, because the set it would be measured
+ * against is the very file a push appends to — answers neither, so asking it returns nothing and the
+ * diagnostic reads `0 already exist` forever (#73).
+ *
+ * The adapter is therefore asked only when it can answer, the way `src/core/sync.js:42` already gates
+ * the dry run. In its place the known-URLs index the pull builds answers *what this install has seen*:
+ * `pipeline.knownUrlsDb`, table `known_urls`, filled by `syncKnownUrls`. It is opened read-only and
+ * never created — a box that has not pulled gets the honest "cannot report" line instead of a
+ * fabricated count — and `better-sqlite3` comes in through a dynamic import, so a build without the
+ * binding degrades to that same line rather than failing the seed.
+ */
+async function knownUrls(urls, storage) {
+  if (typeof storage.findExisting === "function" && storage.reportsExisting !== false) {
+    const found = await storage.findExisting(urls);
+    return { present: new Set(found), source: "adapter" };
+  }
+
+  // The same default `syncKnownUrls` writes to, so an install that never set `pipeline.knownUrlsDb`
+  // is found rather than silently skipped.
+  const cfg = getConfig();
+  const path = cfg.pipeline?.knownUrlsDb || join(cfg.dataDir || ".skyhook", "known-urls.db");
+  if (!existsSync(path)) return { present: new Set(), source: null };
+
+  try {
+    const { default: Database } = await import("better-sqlite3");
+    const db = new Database(path, { readonly: true, fileMustExist: true });
+    try {
+      const present = new Set();
+      // Batched for the same reason the PostgREST call is: a seeder can hand over thousands of URLs.
+      for (let i = 0; i < urls.length; i += 500) {
+        const chunk = urls.slice(i, i + 500);
+        const marks = chunk.map(() => "?").join(",");
+        const rows = db.prepare(`SELECT url FROM known_urls WHERE url IN (${marks})`).all(...chunk);
+        for (const r of rows) present.add(r.url);
+      }
+      return { present, source: "index" };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { present: new Set(), source: null };
+  }
+}
+
 export async function upsertUrls(rows, {
   fetchOg          = true,
   verbose          = true,
@@ -502,21 +551,23 @@ export async function upsertUrls(rows, {
     }
   }
 
-  // 2. Check which normalised URLs are already in the DB
-  // Batch the .in() query to avoid PostgREST query-size limits (hits at ~1k+ items)
+  // 2. Check which normalised URLs this install has already seen.
   const urls = capped.map((r) => r.url);
-  const EXIST_BATCH = 500;
-  const existingAll = [];
-  for (let i = 0; i < urls.length; i += EXIST_BATCH) {
-    const chunk = urls.slice(i, i + EXIST_BATCH);
-    const existing = await storage.findExisting(chunk);
-    for (const u of existing) existingAll.push({ url: u });
-  }
+  const known = await knownUrls(urls, storage);
 
-  const existingSet = new Set(existingAll.map((r) => r.url));
+  const existingSet = known.present;
   let fresh = capped.filter((r) => !existingSet.has(r.url));
 
-  log(`[seed] ${fresh.length} new / ${existingSet.size} already exist (${capped.length} total after cap)`);
+  // Three answers, three lines — the count is only ever printed for the source that measured it.
+  // `stage` cannot answer, so on a default install the second and third forms are the ones seen.
+  if (known.source === "adapter") {
+    log(`[seed] ${fresh.length} new / ${existingSet.size} already exist (${capped.length} total after cap)`);
+  } else if (known.source === "index") {
+    log(`[seed] ${fresh.length} new / ${existingSet.size} already known (${capped.length} total after cap, known-URLs index)`);
+  } else {
+    log(`[seed] ${fresh.length} new (${capped.length} total after cap) — "${storage.provider}" cannot ` +
+        `report what is already stored and there is no known-URLs index, so dedup happens in upsert()`);
+  }
   if (fresh.length === 0) return { inserted: 0, skipped: existingSet.size };
 
   // 3. Optional liveness check — concurrent HEAD requests with checkpointing
