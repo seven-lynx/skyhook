@@ -223,12 +223,18 @@ export function importStagedToOffline({ config }) {
 }
 
 /** Pull: sync known-URLs index, pull untagged/all URLs, import staged seeders. */
-export async function pullOffline({ config, force = false, max = null, indexOnly = false }) {
+export async function pullOffline({ config, force = false, max = null, indexOnly = false, skipIndex = false }) {
   const sb = await sbClient(config);
 
-  console.log("Syncing known-URLs index…");
-  const known = await syncKnownUrls(sb, config);
-  console.log(`  ${known.scanned.toLocaleString()} scanned, ${known.inserted.toLocaleString()} new`);
+  // The index is a full re-scan by primary key every time (urls.id is a random UUID, so a
+  // cursor would miss inserts) and costs minutes on a large table. `--skip-index` is for the
+  // pulls that do not need it — a gap fill right after one, or a rerun that failed late.
+  let known = { scanned: 0, inserted: 0 };
+  if (!skipIndex) {
+    console.log("Syncing known-URLs index…");
+    known = await syncKnownUrls(sb, config);
+    console.log(`  ${known.scanned.toLocaleString()} scanned, ${known.inserted.toLocaleString()} new`);
+  }
 
   if (indexOnly) return { known };
 
@@ -240,6 +246,9 @@ export async function pullOffline({ config, force = false, max = null, indexOnly
 
     console.log("Importing staged seeder URLs…");
     const kdb = new Database(knownDbPath(config));
+    // The staged import looks URLs up in `known_urls`, which only the index scan creates —
+    // so a `--skip-index` pull on a fresh data directory would throw "no such table".
+    kdb.exec("CREATE TABLE IF NOT EXISTS known_urls (url TEXT PRIMARY KEY)");
     try { const imp = importStaged(db, config, kdb); console.log(`  ${imp.imported.toLocaleString()} imported, ${imp.skipped.toLocaleString()} skipped`); }
     finally { kdb.close(); }
 

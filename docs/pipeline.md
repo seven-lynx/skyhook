@@ -49,6 +49,12 @@ import happens inside `pullOffline`, after the index sync. `pull --index-only` r
 before that step. So an `upload` placed directly after `--index-only` uploads no new
 URLs at all, and a second `pull` pays for the full index re-scan twice.
 
+`pull --skip-index` keeps the URL pull and the staged import and drops only the
+re-scan - the flag for a gap fill right after a pull, or a rerun that failed late. It
+leaves the dedup index exactly as stale as it was, so the GUI's known-URLs age check
+is what tells you when to pay for a full scan again; a data directory that never
+pulled has no index to skip.
+
 ```bash
 skyhook pull      # index sync -> pull URLs -> import staged JSONL (moves files to staged/consumed/)
 skyhook upload    # staged URLs into the target, local ids remapped to the target's
@@ -72,6 +78,7 @@ want.
 skyhook pull                    # untagged only (idempotent) + imports staged JSONL
 skyhook pull --force            # pull everything, not just untagged
 skyhook pull --index-only       # only (re)build the known-URLs dedup index
+skyhook pull --skip-index       # skip the re-scan (gap fill, or a rerun that failed late)
 skyhook pull --max 500          # stop after N new rows
 
 # 2. Tag offline (resumable via the local_url_tagged_by marker table)

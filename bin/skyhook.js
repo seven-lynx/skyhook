@@ -49,7 +49,7 @@ const COMMANDS = [
   ["sync",       "Merge staged results with a peer (Pi ⇄ PC) with URL dedup"],
   ["push",       "Push the merged staged set into the configured storage"],
   ["tag",        "Offline LLM tag worker (resumes; --mode retag-add|retag-replace, --retry-failed, --requeue-untagged, --eject)"],
-  ["pull",       "Pull untagged (--force all, --index-only just the dedup index) URLs from storage"],
+  ["pull",       "Pull untagged (--force all, --index-only just the dedup index, --skip-index no index rescan) URLs from storage"],
   ["upload",     "Upload staged URLs + local tags/attributes/quality to storage"],
   ["import-staged", "Import staged seeder JSONL into the offline DB (no Supabase round-trip)"],
   ["settings",   "View or toggle node settings (allowRemote, peers)"],
@@ -907,8 +907,9 @@ async function cmdPull(a) {
   const force = has(a, "--force");
   const indexOnly = has(a, "--index-only");
   const max = parseInt(val(a, "--max", "0"), 10) || null;
+  const skipIndex = has(a, "--skip-index");
   try {
-    await pullOffline({ config: c, force, max, indexOnly });
+    await pullOffline({ config: c, force, max, indexOnly, skipIndex });
   } catch (err) {
     console.error("Pull error:", err.message);
     process.exitCode = 1;
